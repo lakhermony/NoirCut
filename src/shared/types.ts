@@ -1,7 +1,7 @@
 /** Main <-> Renderer arasında paylaşılan tipler */
 import type { Lut3D } from './lut'
 import type { NoirCutProject } from './project'
-import type { ExportRequest, NoirSoundscapeId } from './timeline'
+import type { ExportRequest, LaneMap, NoirSoundscapeId, SubtitleSegment, TimelineClip } from './timeline'
 
 export type VideoEncoderId =
   | 'libx264'
@@ -227,6 +227,46 @@ export interface TransientDetectResult {
   error?: string
 }
 
+export type AsrModelId = 'ggml-base' | 'ggml-small' | 'ggml-large-v3-turbo-q5_0'
+
+export interface AsrModelStatus {
+  id: AsrModelId
+  filename: string
+  label: string
+  sizeLabel: string
+  url: string
+  installed: boolean
+  sizeBytes: number
+  path: string
+}
+
+export type AsrStage = 'mixdown' | 'downloading' | 'transcribing'
+
+export interface AsrProgress {
+  stage: AsrStage
+  percent: number
+  message: string
+}
+
+export interface AsrGenerateRequest {
+  clips: TimelineClip[]
+  lanes: LaneMap
+  language: string
+  modelId: AsrModelId
+  maxLineChars: number
+  mode: 'replace' | 'append'
+}
+
+export interface AsrGenerateResult {
+  ok: boolean
+  segments?: SubtitleSegment[]
+  mode?: 'replace' | 'append'
+  canceled?: boolean
+  binaryMissing?: boolean
+  silentTimeline?: boolean
+  error?: string
+}
+
 export interface NoirCutApi {
   getEngineInfo: () => Promise<EngineInfo>
   /** Dosya seçici açar, seçilen videoları analiz edip döndürür */
@@ -318,4 +358,12 @@ export interface NoirCutApi {
   detectAudioTransients?: (mediaId: string, sensitivity?: number) => Promise<TransientDetectResult>
   /** Kullanılabilir donanım hızlandırmalı FFmpeg kodlayıcılarını (NVENC / VAAPI) sorgular */
   getHwEncoders?: () => Promise<HwEncodersProbeResult>
+  /** Çevrimdışı whisper.cpp ASR modelleri ve transkripsiyon API'si */
+  asrGetModelsStatus?: () => Promise<AsrModelStatus[]>
+  asrDownloadModel?: (
+    modelId: AsrModelId
+  ) => Promise<{ ok: boolean; canceled?: boolean; error?: string }>
+  asrGenerateSubtitles?: (req: AsrGenerateRequest) => Promise<AsrGenerateResult>
+  asrCancel?: () => Promise<boolean>
+  asrOnProgress?: (cb: (progress: AsrProgress) => void) => () => void
 }

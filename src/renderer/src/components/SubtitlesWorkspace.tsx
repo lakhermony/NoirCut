@@ -1,16 +1,25 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   clipEndExact,
+  defaultLanes,
   defaultSubtitleStyle,
   isCreditClip,
   isVideoLane,
   round3,
   type CaseMarker,
+  type LaneMap,
   type SubtitleSegment,
   type SubtitleStyleConfig,
   type TimelineClip
 } from '../../../shared/timeline'
-import type { MediaItem, PeaksResult, SilenceRegion } from '../../../shared/types'
+import type {
+  AsrModelId,
+  AsrModelStatus,
+  AsrProgress,
+  MediaItem,
+  PeaksResult,
+  SilenceRegion
+} from '../../../shared/types'
 import { fmt } from '../lib/format'
 
 const SUBTITLE_LANGUAGES = [
@@ -71,6 +80,7 @@ export function serializeSubtitlesToVtt(segments: SubtitleSegment[]): string {
 
 export default function SubtitlesWorkspace({
   clips,
+  lanes = defaultLanes(),
   mediaMap,
   peaksMap,
   subtitles,
@@ -86,6 +96,7 @@ export default function SubtitlesWorkspace({
   onShowToast
 }: {
   clips: TimelineClip[]
+  lanes?: LaneMap
   mediaMap: Map<string, MediaItem>
   peaksMap: Record<string, PeaksResult>
   subtitles: SubtitleSegment[]
@@ -105,6 +116,114 @@ export default function SubtitlesWorkspace({
   const [transcribeProgress, setTranscribeProgress] = useState<number | null>(null)
   const [transcribeStage, setTranscribeStage] = useState<'extract' | 'transcribe' | 'parse' | null>(null)
   const cancelTranscribeRef = useRef(false)
+
+  // Offline Whisper (whisper.cpp) ASR state
+  const [asrModels, setAsrModels] = useState<AsrModelStatus[]>([])
+  const [asrModelId, setAsrModelId] = useState<AsrModelId>('ggml-base')
+  const [asrLanguage, setAsrLanguage] = useState<'auto' | 'tr' | 'en' | 'de' | 'fr' | 'es'>('auto')
+  const [asrMaxChars, setAsrMaxChars] = useState<42 | 24>(42)
+  const [asrMode, setAsrMode] = useState<'replace' | 'append'>('replace')
+  const [asrBusy, setAsrBusy] = useState(false)
+  const [asrDownloadingId, setAsrDownloadingId] = useState<AsrModelId | null>(null)
+  const [asrProgress, setAsrProgress] = useState<AsrProgress | null>(null)
+
+  const refreshAsrModels = async () => {
+    try {
+      const list = await window.noircut?.asrGetModelsStatus?.()
+      if (Array.isArray(list)) setAsrModels(list)
+    } catch {
+      // ignore if preload API unavailable (e.g. web preview)
+    }
+  }
+
+  useEffect(() => {
+    void refreshAsrModels()
+    const unsub = window.noircut?.asrOnProgress?.((progress) => {
+      setAsrProgress(progress)
+    })
+    return () => {
+      unsub?.()
+    }
+  }, [])
+
+  const selectedAsrModel = useMemo(
+    () => asrModels.find((m) => m.id === asrModelId) ?? null,
+    [asrModels, asrModelId]
+  )
+
+  const handleDownloadAsrModel = async (modelId: AsrModelId) => {
+    if (asrBusy || asrDownloadingId) return
+    setAsrDownloadingId(modelId)
+    setAsrProgress({ stage: 'downloading', percent: 0, message: 'Model indiriliyor...' })
+    try {
+      const res = await window.noircut?.asrDownloadModel?.(modelId)
+      await refreshAsrModels()
+      if (res?.ok) {
+        onShowToast?.('Whisper modeli indirildi')
+      } else if (res?.canceled) {
+        onShowToast?.('Model indirme iptal edildi')
+      } else {
+        onShowToast?.(res?.error || 'Model indirilemedi')
+      }
+    } finally {
+      setAsrDownloadingId(null)
+      setAsrProgress(null)
+    }
+  }
+
+  const handleGenerateAsrSubtitles = async () => {
+    if (asrBusy || asrDownloadingId) return
+    if (!window.noircut?.asrGenerateSubtitles) {
+      onShowToast?.('Offline Whisper ASR yalnızca masaüstü uygulamasında kullanılabilir')
+      return
+    }
+    setAsrBusy(true)
+    setAsrProgress({ stage: 'mixdown', percent: 0, message: 'Timeline sesi hazırlanıyor...' })
+    try {
+      const res = await window.noircut.asrGenerateSubtitles({
+        clips,
+        lanes,
+        language: asrLanguage,
+        modelId: asrModelId,
+        maxLineChars: asrMaxChars,
+        mode: asrMode
+      })
+      await refreshAsrModels()
+      if (res.canceled) {
+        onShowToast?.('Otomatik altyazı üretimi iptal edildi')
+        return
+      }
+      if (res.silentTimeline) {
+        onShowToast?.('Timeline üzerinde susturulmamış aktif ses klibi bulunamadı')
+        return
+      }
+      if (res.binaryMissing) {
+        onShowToast?.(res.error || 'whisper-cli ikilisi bulunamadı')
+        return
+      }
+      if (!res.ok || !res.segments) {
+        onShowToast?.(res.error || 'Otomatik altyazı üretilemedi')
+        return
+      }
+      if (res.segments.length === 0) {
+        onShowToast?.('Konuşma algılanamadı')
+        return
+      }
+      const nextSubs =
+        asrMode === 'append'
+          ? [...subtitles, ...res.segments].sort((a, b) => a.start - b.start)
+          : res.segments
+      onUpdateSubtitles(nextSubs)
+      onShowToast?.(`${res.segments.length} altyazı segmenti oluşturuldu`)
+    } finally {
+      setAsrBusy(false)
+      setAsrProgress(null)
+    }
+  }
+
+  const handleCancelAsr = () => {
+    void window.noircut?.asrCancel?.()
+  }
 
   // Silence Detection state
   const [thresholdDb, setThresholdDb] = useState(-34)
@@ -502,6 +621,157 @@ export default function SubtitlesWorkspace({
                   className="rounded-full bg-[var(--accent)] px-3 py-1 text-[10px] font-bold text-[var(--accent-fg)] shadow-[0_2px_10px_var(--accent-glow)] transition hover:brightness-110 active:scale-95"
                 >
                   Otomatik Altyazı Üret
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Offline Whisper (whisper.cpp) Timeline ASR Paneli */}
+          <div
+            data-testid="asr-whisper-panel"
+            className="rounded-2xl border border-[color:var(--border-subtle)] bg-[var(--bg-panel)]/85 p-3"
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="inline-block h-2 w-2 rounded-full bg-[var(--accent)] shadow-[0_0_8px_var(--accent-glow)]" />
+                <span className="text-[11px] font-bold tracking-wide text-white">
+                  Otomatik Altyazı Oluştur
+                </span>
+                <span className="rounded-full border border-[color:var(--border-subtle)] bg-black/30 px-1.5 py-0.5 font-mono text-[9px] text-white/65">
+                  whisper.cpp · Offline
+                </span>
+              </div>
+              {selectedAsrModel && (
+                <span
+                  className={`rounded-full px-2 py-0.5 font-mono text-[9px] font-semibold ${
+                    selectedAsrModel.installed
+                      ? 'border border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border border-amber-500/40 bg-amber-500/15 text-amber-300'
+                  }`}
+                >
+                  {selectedAsrModel.installed ? 'İndirildi' : `İndirilecek (${selectedAsrModel.sizeLabel})`}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <label className="flex flex-col gap-1 text-[9.5px] text-[var(--text-muted)]">
+                <span>Dil</span>
+                <select
+                  data-testid="asr-language-select"
+                  value={asrLanguage}
+                  disabled={asrBusy || Boolean(asrDownloadingId)}
+                  onChange={(e) =>
+                    setAsrLanguage(e.target.value as 'auto' | 'tr' | 'en' | 'de' | 'fr' | 'es')
+                  }
+                  className="rounded-xl border border-[color:var(--border-subtle)] bg-black/40 px-2 py-1 text-[10px] text-white outline-none"
+                >
+                  <option value="auto" className="bg-[#14171D]">Otomatik Algıla (Auto)</option>
+                  <option value="tr" className="bg-[#14171D]">Türkçe (tr)</option>
+                  <option value="en" className="bg-[#14171D]">English (en)</option>
+                  <option value="de" className="bg-[#14171D]">Deutsch (de)</option>
+                  <option value="fr" className="bg-[#14171D]">Français (fr)</option>
+                  <option value="es" className="bg-[#14171D]">Español (es)</option>
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1 text-[9.5px] text-[var(--text-muted)]">
+                <span>Model</span>
+                <select
+                  data-testid="asr-model-select"
+                  value={asrModelId}
+                  disabled={asrBusy || Boolean(asrDownloadingId)}
+                  onChange={(e) => setAsrModelId(e.target.value as AsrModelId)}
+                  className="rounded-xl border border-[color:var(--border-subtle)] bg-black/40 px-2 py-1 text-[10px] text-white outline-none"
+                >
+                  {(asrModels.length > 0
+                    ? asrModels
+                    : [
+                        { id: 'ggml-base' as AsrModelId, label: 'Base · Hızlı Taslak', sizeLabel: '142 MB', installed: false },
+                        { id: 'ggml-small' as AsrModelId, label: 'Small · Dengeli', sizeLabel: '466 MB', installed: false },
+                        { id: 'ggml-large-v3-turbo-q5_0' as AsrModelId, label: 'Large v3 Turbo · Yüksek Doğruluk (TR)', sizeLabel: '574 MB', installed: false }
+                      ]
+                  ).map((m) => (
+                    <option key={m.id} value={m.id} className="bg-[#14171D]">
+                      {m.label} ({m.sizeLabel}) {m.installed ? '✓' : '↓'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1 text-[9.5px] text-[var(--text-muted)]">
+                <span>Satır Uzunluğu</span>
+                <select
+                  data-testid="asr-maxchars-select"
+                  value={asrMaxChars}
+                  disabled={asrBusy || Boolean(asrDownloadingId)}
+                  onChange={(e) => setAsrMaxChars(Number(e.target.value) === 24 ? 24 : 42)}
+                  className="rounded-xl border border-[color:var(--border-subtle)] bg-black/40 px-2 py-1 text-[10px] text-white outline-none"
+                >
+                  <option value={42} className="bg-[#14171D]">42 karakter · Yatay / Sinema</option>
+                  <option value={24} className="bg-[#14171D]">24 karakter · Dikey / Shorts-Reels</option>
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1 text-[9.5px] text-[var(--text-muted)]">
+                <span>Yerleştirme Modu</span>
+                <select
+                  data-testid="asr-mode-select"
+                  value={asrMode}
+                  disabled={asrBusy || Boolean(asrDownloadingId)}
+                  onChange={(e) => setAsrMode(e.target.value === 'append' ? 'append' : 'replace')}
+                  className="rounded-xl border border-[color:var(--border-subtle)] bg-black/40 px-2 py-1 text-[10px] text-white outline-none"
+                >
+                  <option value="replace" className="bg-[#14171D]">Mevcut Altyazıları Değiştir</option>
+                  <option value="append" className="bg-[#14171D]">Üzerine Ekle (Append)</option>
+                </select>
+              </label>
+            </div>
+
+            {asrProgress && (
+              <div className="mt-2.5 space-y-1">
+                <div className="flex items-center justify-between text-[9.5px] text-white/80">
+                  <span>{asrProgress.message}</span>
+                  <span className="font-mono text-[var(--accent)]">%{Math.round(asrProgress.percent)}</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/50">
+                  <div
+                    className="h-full rounded-full bg-[var(--accent)] transition-all duration-200"
+                    style={{ width: `${Math.max(4, Math.min(100, asrProgress.percent))}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="mt-2.5 flex items-center justify-end gap-2">
+              {selectedAsrModel && !selectedAsrModel.installed && !asrBusy && !asrDownloadingId && (
+                <button
+                  type="button"
+                  data-testid="asr-download-model-btn"
+                  onClick={() => handleDownloadAsrModel(asrModelId)}
+                  className="rounded-full border border-[color:var(--border-subtle)] bg-black/40 px-2.5 py-1 text-[10px] font-semibold text-white/85 transition hover:border-[var(--accent)] hover:text-white"
+                >
+                  Modeli İndir ({selectedAsrModel.sizeLabel})
+                </button>
+              )}
+
+              {asrBusy || asrDownloadingId ? (
+                <button
+                  type="button"
+                  data-testid="asr-cancel-btn"
+                  onClick={handleCancelAsr}
+                  className="rounded-full border border-rose-500/60 bg-rose-500/20 px-3 py-1 text-[10px] font-bold text-rose-300 transition hover:bg-rose-500/30"
+                >
+                  İptal Et
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="asr-generate-btn"
+                  onClick={handleGenerateAsrSubtitles}
+                  className="rounded-full bg-[var(--accent)] px-3 py-1 text-[10px] font-bold text-[var(--accent-fg)] shadow-[0_2px_10px_var(--accent-glow)] transition hover:brightness-110 active:scale-95"
+                >
+                  Timeline&apos;dan Altyazı Oluştur
                 </button>
               )}
             </div>

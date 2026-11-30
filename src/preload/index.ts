@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
+  AsrProgress,
   MediaItem,
   NoirCutApi,
   ProxyUpdate,
@@ -77,7 +78,16 @@ const api: NoirCutApi = {
     ipcRenderer.invoke('media:detect-scenes', { mediaId, threshold }),
   detectAudioTransients: (mediaId, sensitivity) =>
     ipcRenderer.invoke('media:detect-transients', { mediaId, sensitivity }),
-  getHwEncoders: () => ipcRenderer.invoke('export:get-hw-encoders')
+  getHwEncoders: () => ipcRenderer.invoke('export:get-hw-encoders'),
+  asrGetModelsStatus: () => ipcRenderer.invoke('asr:getModelsStatus'),
+  asrDownloadModel: (modelId) => ipcRenderer.invoke('asr:downloadModel', modelId),
+  asrGenerateSubtitles: (req) => ipcRenderer.invoke('asr:generateSubtitles', req),
+  asrCancel: () => ipcRenderer.invoke('asr:cancel'),
+  asrOnProgress: (cb) => {
+    const handler = (_e: unknown, p: AsrProgress) => cb(p)
+    ipcRenderer.on('asr:progress', handler)
+    return () => ipcRenderer.removeListener('asr:progress', handler)
+  }
 }
 
 contextBridge.exposeInMainWorld('noircut', api)

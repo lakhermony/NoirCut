@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 20
+const TOTAL_SUITES = 21
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -55,6 +55,7 @@ async function runAllTests() {
         join(ROOT, 'src/shared/credits.ts'),
         join(ROOT, 'src/shared/subtitles.ts'),
         join(ROOT, 'src/main/transcribe/transcribe-service.ts'),
+        join(ROOT, 'src/main/asr/asr-parser.ts'),
         join(ROOT, 'src/main/export/vaapi-device.ts'),
         join(ROOT, 'src/main/export/export-filters.ts'),
         join(ROOT, 'src/main/security/chromium-flags.ts'),
@@ -102,6 +103,7 @@ async function runAllTests() {
       dbToGain,
       defaultAudioEffectsChain,
       defaultLanes,
+      defaultSubtitleStyle,
       effectiveAverageSpeedFactor,
       evaluateClipSpeedAt,
       findStrictSnap,
@@ -120,6 +122,7 @@ async function runAllTests() {
     const { parseCubeLut } = require(join(COMPILED_DIR, 'shared/lut.js'))
     const { cloneCreditConfig } = require(join(COMPILED_DIR, 'shared/credits.js'))
     const { computeSubtitleAnimationFrames } = require(join(COMPILED_DIR, 'shared/subtitles.js'))
+    const { parseWhisperOjfJson } = require(join(COMPILED_DIR, 'main/asr/asr-parser.js'))
     const {
       cancelActiveTranscription,
       transcribeMediaFile
@@ -1220,6 +1223,46 @@ async function runAllTests() {
     assert.doesNotThrow(() => assertNoUpdaterArgs([]))
     assert.throws(() => assertNoUpdaterArgs([{ feedUrl: 'https://evil.example' }]))
     console.log(`[PASS] 20/${TOTAL_SUITES} Auto-Updater Durum Makinesi, Varsayılanlar ve IPC Argüman Koruması`)
+
+    // 21. Whisper (-ojf) JSON Ayrıştırıcı & Altyazı Animasyon Uyumu
+    const sampleOjf = JSON.stringify({
+      result: { language: 'tr' },
+      transcription: [
+        {
+          offsets: { from: 450, to: 2350 },
+          text: '  Merhaba   NoirCut dünyası!  ',
+          tokens: [
+            { text: '[_BEG_]', offsets: { from: 450, to: 450 } },
+            { text: ' Merhaba', offsets: { from: 450, to: 1050 } },
+            { text: ' NoirCut', offsets: { from: 1050, to: 1700 } },
+            { text: ' dünyası!', offsets: { from: 1700, to: 2350 } },
+            { text: '[_TT_120]', offsets: { from: 2350, to: 2350 } }
+          ]
+        },
+        {
+          offsets: { from: 2800, to: 4100 },
+          text: '   ',
+          tokens: []
+        }
+      ]
+    })
+    const parsedSubs = parseWhisperOjfJson(sampleOjf, 'auto')
+    assert.equal(parsedSubs.length, 1)
+    assert.equal(parsedSubs[0].start, 0.45)
+    assert.equal(parsedSubs[0].end, 2.35)
+    assert.equal(parsedSubs[0].text, 'Merhaba NoirCut dünyası!')
+    assert.equal(parsedSubs[0].language, 'tr')
+    assert.equal(parsedSubs[0].words.length, 3)
+    assert.deepEqual(parsedSubs[0].words[0], { startMs: 450, endMs: 1050, text: 'Merhaba' })
+    assert.deepEqual(parsedSubs[0].words[2], { startMs: 1700, endMs: 2350, text: 'dünyası!' })
+
+    const animFrames = computeSubtitleAnimationFrames(parsedSubs[0], {
+      ...defaultSubtitleStyle(),
+      animation: 'karaoke'
+    })
+    assert.equal(animFrames.length, 3)
+    assert.deepEqual(animFrames[0].words, ['Merhaba', 'NoirCut', 'dünyası!'])
+    console.log(`[PASS] 21/${TOTAL_SUITES} Whisper (-ojf) JSON Ayrıştırıcı, Kelime Zaman Damgaları ve Altyazı Uyumu`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

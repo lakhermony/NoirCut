@@ -365,6 +365,12 @@ export function defaultAudioEffectsChain(): AudioEffectsChain {
   }
 }
 
+export interface SubtitleWord {
+  startMs: number
+  endMs: number
+  text: string
+}
+
 export interface SubtitleSegment {
   id: string
   start: number
@@ -372,6 +378,7 @@ export interface SubtitleSegment {
   text: string
   speaker?: string
   language?: string
+  words?: SubtitleWord[]
 }
 
 export interface SubtitleStyleConfig {

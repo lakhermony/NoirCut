@@ -5,6 +5,13 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'path'
 import { parseCubeLut } from '../shared/lut'
 import type { NoirCutProject } from '../shared/project'
 import type { ExportRequest, NoirSoundscapeId } from '../shared/timeline'
+import type { AsrGenerateRequest, AsrModelId } from '../shared/types'
+import {
+  cancelActiveAsr,
+  generateTimelineSubtitles,
+  runAsrModelDownload
+} from './asr/asrService'
+import { getAsrModelsStatus } from './asr/modelManager'
 import { getEngineInfo, initEngine } from './engine/ffmpeg-engine'
 import {
   cancelActiveExport,
@@ -234,6 +241,14 @@ app.whenReady().then(async () => {
   })
 
   ipcMain.handle('media:transcribe-cancel', () => cancelActiveTranscription())
+  ipcMain.handle('asr:getModelsStatus', () => getAsrModelsStatus())
+  ipcMain.handle('asr:downloadModel', (e, modelId: AsrModelId) =>
+    runAsrModelDownload(modelId, BrowserWindow.fromWebContents(e.sender))
+  )
+  ipcMain.handle('asr:generateSubtitles', (e, req: AsrGenerateRequest) =>
+    generateTimelineSubtitles(req, BrowserWindow.fromWebContents(e.sender))
+  )
+  ipcMain.handle('asr:cancel', () => cancelActiveAsr())
 
   ipcMain.handle('project:archive', async (e, project: NoirCutProject) => {
     if (!project || typeof project !== 'object' || Array.isArray(project)) {

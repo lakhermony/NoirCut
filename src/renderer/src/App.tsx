@@ -3048,6 +3048,7 @@ export default function App() {
             ) : tab === 'SUBTITLES' ? (
               <SubtitlesWorkspace
                 clips={clips}
+                lanes={lanes}
                 mediaMap={mediaMap}
                 peaksMap={lib.peaksMap}
                 subtitles={subtitles}
