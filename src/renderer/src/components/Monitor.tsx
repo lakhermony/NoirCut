@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildSvgGradeTables, isNeutralGrade, type ColorGrade } from '../../../shared/color'
+import { resolveActiveClipEffectsAt } from '../../../shared/effects'
 import type { CreditConfig } from '../../../shared/credits'
 import type { Lut3D } from '../../../shared/lut'
 import {
@@ -227,8 +228,18 @@ export default function Monitor({
       Boolean(activeLut) ||
       falseColor ||
       split ||
-      effCompareMode !== 'none',
-    [grade, activeLut, falseColor, split, effCompareMode]
+      effCompareMode !== 'none' ||
+      Boolean(activeClip?.effects?.some((e) => e.enabled)) ||
+      Boolean(activeClip?.transitionType && activeClip.transitionType !== 'none'),
+    [
+      grade,
+      activeLut,
+      falseColor,
+      split,
+      effCompareMode,
+      activeClip?.effects,
+      activeClip?.transitionType
+    ]
   )
   // EDIT sekmesinde aktif bir renk/LUT ayarı yokken doğrudan donanım hızlandırmalı HTML5 video katmanını kullan (sıfır WebGL2 doku kopyası)
   const useWebGLPipeline = isVisualMedia && (forceWebGL || hasActiveGradeOrFx)
@@ -457,10 +468,84 @@ export default function Monitor({
         effCompareMode: cmp,
         effWipe: wp,
         playing: isPl,
-        playbackQuality: pq
+        playbackQuality: pq,
+        activeClip: ac,
+        time: curT
       } = latestRef.current
+      const clipLocalTime = ac ? Math.max(0, curT - ac.start) : 0
+      const resolvedEffects = ac
+        ? resolveActiveClipEffectsAt(ac.effects, clipLocalTime, ac.keyframeEasing ?? 'ease-in-out')
+        : []
+      if (ac?.transitionType && ac.transitionType !== 'none') {
+        const trDur = Math.max(0.1, ac.transitionDuration ?? 0.5)
+        if (clipLocalTime <= trDur) {
+          const rawU = Math.max(0, Math.min(1, clipLocalTime / trDur))
+          const easedU =
+            (ac.transitionEasing ?? 'ease-in-out') === 'ease-in-out'
+              ? rawU * rawU * (3 - 2 * rawU)
+              : rawU
+          const env = Math.sin(easedU * Math.PI)
+          if (ac.transitionType === 'whip-pan') {
+            resolvedEffects.push({
+              id: '__tr_whip',
+              effectType: 'directional-blur',
+              order: 999,
+              params: { amount: env * 85, angle: 0 }
+            })
+          } else if (ac.transitionType === 'zoom-transition' || ac.transitionType === 'zoom-in') {
+            resolvedEffects.push({
+              id: '__tr_zoom',
+              effectType: 'zoom-blur',
+              order: 999,
+              params: { intensity: env * 80, centerX: 50, centerY: 50 }
+            })
+          } else if (ac.transitionType === 'glitch-transition') {
+            resolvedEffects.push(
+              {
+                id: '__tr_glitch',
+                effectType: 'digital-glitch',
+                order: 998,
+                params: { blockShift: env * 75, intensity: env * 85, seed: 23 }
+              },
+              {
+                id: '__tr_rgb',
+                effectType: 'rgb-split',
+                order: 999,
+                params: { distance: env * 65, angle: 0, edgeOnly: 0 }
+              }
+            )
+          } else if (ac.transitionType === 'film-burn') {
+            resolvedEffects.push({
+              id: '__tr_burn',
+              effectType: 'film-burn',
+              order: 999,
+              params: { intensity: env * 90, exposure: env * 80, warmth: 85 }
+            })
+          } else if (ac.transitionType === 'flash-transition') {
+            resolvedEffects.push({
+              id: '__tr_flash',
+              effectType: 'flash',
+              order: 999,
+              params: { intensity: env * 95, decay: 25 }
+            })
+          }
+        }
+      }
       try {
-        const ok = engine.render(srcEl, g, lut, false, wp, fc, cmp, isPl, pq, forceUpload)
+        const ok = engine.render(
+          srcEl,
+          g,
+          lut,
+          false,
+          wp,
+          fc,
+          cmp,
+          isPl,
+          pq,
+          forceUpload,
+          resolvedEffects,
+          clipLocalTime
+        )
         if (ok) setWebglDrawn(true)
       } catch (err) {
         console.error('[NoirCut] WebGL render hatası:', err)
@@ -515,6 +600,7 @@ export default function Monitor({
     effCompareMode,
     effWipe,
     playbackQuality,
+    activeClip?.effects,
     renderFrame
   ])
 

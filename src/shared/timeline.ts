@@ -8,6 +8,7 @@
 
 import type { ColorGrade } from './color'
 import type { CreditConfig } from './credits'
+import type { EffectInstance } from './effects'
 import { evaluateParameterAtMediaTick } from '../core/clip-ops'
 import { secondsToMediaTicks, ticksToFFmpegSeconds } from '../core/timebase'
 import type { Keyframe as CoreKeyframe } from '../core/types/timeline'
@@ -294,6 +295,10 @@ export type TransitionType =
   | 'slide-left'
   | 'zoom-in'
   | 'film-burn'
+  | 'whip-pan'
+  | 'zoom-transition'
+  | 'glitch-transition'
+  | 'flash-transition'
 export type AudioFxPreset = 'none' | 'denoise' | 'bass-boost'
 
 export interface SpeedRampPoint {
@@ -442,8 +447,12 @@ export interface TimelineClip {
   reverse?: boolean
   /** EDIT Workspace: Geçiş efekti tipi */
   transitionType?: TransitionType
-  /** EDIT Workspace: Geçiş efekti süresi (saniye, varsayılan 0.8) */
+  /** EDIT Workspace: Geçiş efekti süresi (saniye, varsayılan 0.5) */
   transitionDuration?: number
+  /** EDIT / EFFECTS: Geçiş eğrisi ('linear' | 'ease-in-out') */
+  transitionEasing?: KeyframeEasing
+  /** EDIT Inspector: Kare Dondurma (Freeze Frame) için kaynak zamanı */
+  freezeAtSourceTime?: number | null
   /** TIMELINE: Ses seviyesi rubberband keyframe noktaları */
   gainKeyframes?: GainKeyframe[]
   /** EDIT / COLOR: Power Window / Blur / Mosaic / Vignette maskesi */
@@ -454,6 +463,8 @@ export interface TimelineClip {
   audioPreset?: AudioFxPreset
   /** Profesyonel Ses Efekt Zinciri (EQ / Compressor / Limiter / Reverb / Denoise) */
   audioEffects?: AudioEffectsChain
+  /** EFFECTS Workspace: Klibe uygulanan sıralı görsel efekt yığını */
+  effects?: EffectInstance[]
   /** Klip Gruplama (Clip Grouping) kimliği */
   groupId?: string | null
   /** Bağlı Video/Ses (Linked A/V) eş klip kimliği */

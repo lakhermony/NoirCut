@@ -1,4 +1,4 @@
-export type Tab = 'CUT' | 'GRADE' | 'AUDIO' | 'SUBTITLES' | 'EXPORT' | 'CREDITS'
+export type Tab = 'CUT' | 'EFFECTS' | 'GRADE' | 'AUDIO' | 'SUBTITLES' | 'EXPORT' | 'CREDITS'
 
 export type EditingTool = 'select' | 'blade' | 'trim' | 'slip' | 'roll'
 

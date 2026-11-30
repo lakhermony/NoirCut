@@ -6,6 +6,7 @@ import { THEME_OPTIONS, type Tab, type ThemeId } from '../types'
 
 const MAIN_TABS: Array<{ id: Tab; label: string }> = [
   { id: 'CUT', label: 'EDIT' },
+  { id: 'EFFECTS', label: 'EFFECTS' },
   { id: 'GRADE', label: 'COLOR' },
   { id: 'AUDIO', label: 'AUDIO' },
   { id: 'SUBTITLES', label: 'SUBTITLES' },
@@ -23,6 +24,13 @@ function TabIcon({ id, active }: { id: Tab; active: boolean }) {
           <circle cx="4.5" cy="4.5" r="1.75" />
           <circle cx="4.5" cy="11.5" r="1.75" />
           <path d="M6 5.6 13.5 11.5M6 10.4 13.5 4.5" />
+        </svg>
+      )
+    case 'EFFECTS':
+      return (
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={cls}>
+          <path d="M8 2l1.35 3.65L13 7l-3.65 1.35L8 12l-1.35-3.65L3 7l3.65-1.35L8 2z" />
+          <path d="M12.5 11.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6.6-1.4z" />
         </svg>
       )
     case 'GRADE':

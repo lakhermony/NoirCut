@@ -26,6 +26,8 @@ import { fmt } from '../lib/format'
 import FilmstripCanvas from './FilmstripCanvas'
 import ClipRubberbandOverlay from './ClipRubberbandOverlay'
 import { MEDIA_DRAG_TYPE } from './LeftPanel'
+import { EFFECT_DRAG_TYPE, TRANSITION_DRAG_TYPE } from './effects/EffectsLibraryPanel'
+import type { EffectType, TimelineTransitionKind } from '../../../shared/effects'
 import WaveformCanvas from './WaveformCanvas'
 import { MAX_ZOOM, STEPS } from './timeline/TimelineConstants'
 import { CaseMarkerPopover } from './timeline/CaseMarkerPopover'
@@ -91,6 +93,10 @@ export default function Timeline({
   onAddAudioLane,
   onRemoveLane,
   onDropMediaToLane,
+  onDropEffectToClip,
+  onDropTransitionToCut,
+  selectedTransitionClipId,
+  onSelectTransition,
   onCutClipAt,
   onGroupSelected,
   onLinkSelected,
@@ -156,6 +162,10 @@ export default function Timeline({
   onAddAudioLane?: () => void
   onRemoveLane?: (lane: LaneId) => void
   onDropMediaToLane: (mediaId: string, lane: LaneId, dropTimeSec?: number) => void
+  onDropEffectToClip?: (clipId: string, effectType: EffectType) => void
+  onDropTransitionToCut?: (clipId: string, transitionType: TimelineTransitionKind) => void
+  selectedTransitionClipId?: string | null
+  onSelectTransition?: (clipId: string | null) => void
   onCutClipAt?: (clipId: string, splitTime: number) => void
   onGroupSelected?: () => void
   onLinkSelected?: () => void
@@ -1436,16 +1446,27 @@ export default function Timeline({
                     }
                   }}
                   onDragOver={(e) => {
-                    if (e.dataTransfer.types.includes(MEDIA_DRAG_TYPE)) {
+                    if (
+                      e.dataTransfer.types.includes(MEDIA_DRAG_TYPE) ||
+                      e.dataTransfer.types.includes(TRANSITION_DRAG_TYPE)
+                    ) {
                       e.preventDefault()
                     }
                   }}
                   onDrop={(e) => {
                     e.preventDefault()
+                    const rect = e.currentTarget.getBoundingClientRect()
+                    const dropTimeSec = Math.max(0, (e.clientX - rect.left) / pps)
+                    const trType = e.dataTransfer.getData(TRANSITION_DRAG_TYPE) as TimelineTransitionKind | ''
+                    if (trType && isVideo && onDropTransitionToCut && laneClips.length > 0) {
+                      const nearest = laneClips.reduce((best, cur) =>
+                        Math.abs(cur.start - dropTimeSec) < Math.abs(best.start - dropTimeSec) ? cur : best
+                      )
+                      onDropTransitionToCut(nearest.id, trType)
+                      return
+                    }
                     const mediaId = e.dataTransfer.getData(MEDIA_DRAG_TYPE)
                     if (mediaId) {
-                      const rect = e.currentTarget.getBoundingClientRect()
-                      const dropTimeSec = Math.max(0, (e.clientX - rect.left) / pps)
                       onDropMediaToLane(mediaId, lane, dropTimeSec)
                     }
                   }}
@@ -1485,6 +1506,31 @@ export default function Timeline({
                         onPointerDown={(e) => startClipDrag(e, c, 'move')}
                         onClick={(e) => {
                           e.stopPropagation()
+                        }}
+                        onDragOver={(e) => {
+                          if (
+                            isVideo &&
+                            (e.dataTransfer.types.includes(EFFECT_DRAG_TYPE) ||
+                              e.dataTransfer.types.includes(TRANSITION_DRAG_TYPE))
+                          ) {
+                            e.preventDefault()
+                            e.stopPropagation()
+                          }
+                        }}
+                        onDrop={(e) => {
+                          const trType = e.dataTransfer.getData(TRANSITION_DRAG_TYPE) as TimelineTransitionKind | ''
+                          if (trType && isVideo && onDropTransitionToCut) {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            onDropTransitionToCut(c.id, trType)
+                            return
+                          }
+                          const fxType = e.dataTransfer.getData(EFFECT_DRAG_TYPE) as EffectType | ''
+                          if (fxType && isVideo && onDropEffectToClip) {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            onDropEffectToClip(c.id, fxType)
+                          }
                         }}
                         onContextMenu={(e) => {
                           e.preventDefault()
@@ -1766,6 +1812,60 @@ export default function Timeline({
                       </div>
                     )
                   })}
+                  {isVideo &&
+                    laneClips.map((c) => {
+                      if (!c.transitionType || c.transitionType === 'none') return null
+                      const trDur = c.transitionDuration ?? 0.5
+                      const trW = Math.max(28, trDur * pps)
+                      const isTrSelected = selectedTransitionClipId === c.id
+                      return (
+                        <div
+                          key={`tr-cap-${c.id}`}
+                          data-testid={`transition-capsule-${c.id}`}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onSelectTransition?.(c.id)
+                          }}
+                          title={`Geçiş: ${c.transitionType} (${trDur.toFixed(2)}sn) — Düzenlemek için tıkla, süreyi değiştirmek için sağ kenarı sürükle`}
+                          style={{
+                            left: Math.max(0, c.start * pps - trW / 2),
+                            width: trW,
+                            top: '50%',
+                            transform: 'translateY(-50%)'
+                          }}
+                          className={`group/tr absolute z-30 flex h-[22px] cursor-pointer items-center justify-center rounded-full border px-2 font-mono text-[8.5px] font-bold shadow-lg backdrop-blur-md transition ${
+                            isTrSelected
+                              ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)] shadow-[0_0_12px_var(--accent-glow)]'
+                              : 'border-[var(--accent)]/60 bg-black/85 text-[var(--accent)] hover:border-[var(--accent)]'
+                          }`}
+                        >
+                          <span className="truncate">{trDur.toFixed(1)}s</span>
+                          <div
+                            onPointerDown={(e) => {
+                              e.stopPropagation()
+                              const startX = e.clientX
+                              const baseDur = trDur
+                              const onMove = (ev: PointerEvent) => {
+                                const dx = ev.clientX - startX
+                                const nextDur = Math.max(
+                                  0.1,
+                                  Math.min(Math.min(3.0, c.duration * 0.9), Number((baseDur + dx / pps).toFixed(2)))
+                                )
+                                onUpdateClip(c.id, { transitionDuration: nextDur })
+                              }
+                              const onUp = () => {
+                                window.removeEventListener('pointermove', onMove)
+                                window.removeEventListener('pointerup', onUp)
+                              }
+                              window.addEventListener('pointermove', onMove)
+                              window.addEventListener('pointerup', onUp)
+                            }}
+                            className="absolute right-0 top-0 h-full w-2 cursor-ew-resize rounded-r-full bg-white/20 opacity-0 group-hover/tr:opacity-100"
+                          />
+                        </div>
+                      )
+                    })}
                 </div>
               )
             })}

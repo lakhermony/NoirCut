@@ -15,6 +15,7 @@ import {
   type ColorGrade
 } from '../../../shared/color'
 import type { Lut3D } from '../../../shared/lut'
+import type { EffectType, ResolvedEffectStep } from '../../../shared/effects'
 import { hexToRgb01 } from '../../../shared/noirfilm'
 import {
   HALATION_GAIN,
@@ -577,6 +578,466 @@ void main() {
   outColor = vec4(c, 1.0);
 }`
 
+const FX_FRAG_SRC = `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+out vec4 outColor;
+
+uniform sampler2D u_tex;
+uniform vec2 u_texel;
+uniform vec2 u_res;
+uniform float u_time;
+uniform int u_fxType;
+uniform float u_p0;
+uniform float u_p1;
+uniform float u_p2;
+uniform float u_p3;
+
+float fxHash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+vec4 sampleClamp(vec2 uv) {
+  return texture(u_tex, clamp(uv, vec2(0.001), vec2(0.999)));
+}
+
+void main() {
+  vec2 uv = v_uv;
+
+  // 0: Gaussian & Directional Blur (p0 = amount 0..1, p1 = angleRad)
+  if (u_fxType == 0) {
+    float amt = u_p0 * 24.0;
+    if (amt < 0.05) {
+      outColor = sampleClamp(uv);
+      return;
+    }
+    vec2 dir = vec2(cos(u_p1), sin(u_p1));
+    vec2 ortho = vec2(-dir.y, dir.x);
+    float weights[5] = float[](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+    vec3 acc = sampleClamp(uv).rgb * weights[0];
+    for (int i = 1; i < 5; i++) {
+      float fi = float(i);
+      vec2 offMain = dir * u_texel * amt * (fi * 0.45);
+      vec2 offOrtho = ortho * u_texel * amt * (fi * 0.18);
+      acc += (sampleClamp(uv + offMain).rgb + sampleClamp(uv - offMain).rgb) * weights[i] * 0.72;
+      acc += (sampleClamp(uv + offOrtho).rgb + sampleClamp(uv - offOrtho).rgb) * weights[i] * 0.28;
+    }
+    outColor = vec4(acc, 1.0);
+    return;
+  }
+
+  // 1: Radial / Zoom Blur (p0 = intensity 0..1, p1 = centerX 0..1, p2 = centerY 0..1)
+  if (u_fxType == 1) {
+    vec2 center = vec2(u_p1, u_p2);
+    vec2 delta = uv - center;
+    float strength = u_p0 * 0.22;
+    vec3 acc = vec3(0.0);
+    for (int i = 0; i < 12; i++) {
+      float t = float(i) / 11.0;
+      vec2 suv = center + delta * (1.0 - t * strength);
+      acc += sampleClamp(suv).rgb;
+    }
+    outColor = vec4(acc / 12.0, 1.0);
+    return;
+  }
+
+  // 2: Glow / Bloom (p0 = threshold 0..1, p1 = radius 0..1, p2 = intensity 0..1)
+  if (u_fxType == 2) {
+    vec3 base = sampleClamp(uv).rgb;
+    float rad = 2.0 + u_p1 * 26.0;
+    vec3 bloom = vec3(0.0);
+    float totalW = 0.0;
+    for (int i = 0; i < 12; i++) {
+      float ang = float(i) * 0.5235988;
+      vec2 dir = vec2(cos(ang), sin(ang)) * u_texel * rad;
+      for (int r = 1; r <= 2; r++) {
+        vec3 s = sampleClamp(uv + dir * (float(r) * 0.5)).rgb;
+        float luma = dot(s, vec3(0.2126, 0.7152, 0.0722));
+        float hi = smoothstep(u_p0 * 0.85, min(1.0, u_p0 * 0.85 + 0.22), luma);
+        float w = (r == 1 ? 0.65 : 0.35);
+        bloom += s * hi * w;
+        totalW += w;
+      }
+    }
+    bloom /= max(1.0, totalW);
+    vec3 glow = bloom * (u_p2 * 2.2);
+    vec3 screened = 1.0 - (1.0 - base) * (1.0 - clamp(glow, 0.0, 1.0));
+    outColor = vec4(screened, 1.0);
+    return;
+  }
+
+  // 3: Lens Distortion (p0 = amount -1..1)
+  if (u_fxType == 3) {
+    vec2 p = uv * 2.0 - 1.0;
+    float r2 = dot(p, p);
+    float k = u_p0 * 0.45;
+    vec2 warped = p * (1.0 + k * r2 + (k * 0.35) * r2 * r2);
+    vec2 wuv = warped * 0.5 + 0.5;
+    if (wuv.x < 0.0 || wuv.x > 1.0 || wuv.y < 0.0 || wuv.y > 1.0) {
+      outColor = vec4(0.0, 0.0, 0.0, 1.0);
+      return;
+    }
+    outColor = texture(u_tex, wuv);
+    return;
+  }
+
+  // 4: Camera Shake (p0 = speed 0..1, p1 = ampX 0..1, p2 = ampY 0..1, p3 = rotation 0..1)
+  if (u_fxType == 4) {
+    float spd = 1.0 + u_p0 * 24.0;
+    float t = u_time * spd;
+    float ox = (sin(t * 1.13) + 0.45 * sin(t * 2.71 + 1.3)) * (u_p1 * 0.045);
+    float oy = (cos(t * 0.97 + 0.7) + 0.45 * cos(t * 2.39)) * (u_p2 * 0.045);
+    float ang = (sin(t * 0.83 + 2.1) + 0.35 * cos(t * 1.91)) * (u_p3 * 0.09);
+    float zoom = 1.0 - min(0.18, max(u_p1, u_p2) * 0.12 + u_p3 * 0.06);
+    vec2 c = (uv - 0.5) * zoom;
+    float cs = cos(ang);
+    float sn = sin(ang);
+    vec2 rotUv = vec2(c.x * cs - c.y * sn, c.x * sn + c.y * cs) + 0.5 + vec2(ox, oy);
+    outColor = sampleClamp(rotUv);
+    return;
+  }
+
+  // 5: RGB Split / Chromatic Aberration (p0 = distance 0..1, p1 = angleRad, p2 = edgeOnly 0/1)
+  if (u_fxType == 5) {
+    float edgeMask = u_p2 > 0.5 ? smoothstep(0.15, 0.85, length(uv - 0.5) * 1.414) : 1.0;
+    vec2 off = vec2(cos(u_p1), sin(u_p1)) * (u_p0 * 0.032 * edgeMask);
+    float r = sampleClamp(uv + off).r;
+    float g = sampleClamp(uv).g;
+    float b = sampleClamp(uv - off).b;
+    outColor = vec4(r, g, b, 1.0);
+    return;
+  }
+
+  // 6: VHS / Analog Tape (p0 = lineDensity, p1 = colorShift, p2 = noise, p3 = tracking)
+  if (u_fxType == 6) {
+    float trackY = fract(u_time * 0.35);
+    float trackBand = exp(-pow((uv.y - trackY) * 14.0, 2.0)) * u_p3;
+    float wobble = sin(uv.y * 42.0 + u_time * 9.0) * (0.0025 * u_p1) + trackBand * 0.025;
+    vec2 wuv = vec2(uv.x + wobble, uv.y);
+    float shift = u_p1 * 0.018 + trackBand * 0.01;
+    float r = sampleClamp(wuv + vec2(shift, 0.0)).r;
+    float g = sampleClamp(wuv).g;
+    float b = sampleClamp(wuv - vec2(shift, 0.0)).b;
+    vec3 col = vec3(r, g, b);
+    float freq = 80.0 + u_p0 * 320.0;
+    float scan = 1.0 - u_p0 * 0.38 * (0.5 + 0.5 * sin(uv.y * freq * 3.14159));
+    col *= scan;
+    float n = (fxHash(floor(uv * u_res) + vec2(floor(u_time * 30.0) * 19.7)) - 0.5) * (u_p2 * 0.35 + trackBand * 0.18);
+    outColor = vec4(clamp(col + vec3(n), 0.0, 1.0), 1.0);
+    return;
+  }
+
+  // 7: Digital Glitch
+  if (u_fxType == 7) {
+    float frameStep = floor(u_time * 14.0 + u_p2 * 47.0);
+    float bandY = floor(uv.y * (14.0 + u_p0 * 28.0));
+    float bandRnd = fxHash(vec2(bandY, frameStep));
+    float activeBand = step(1.0 - clamp(u_p1 * 0.65, 0.02, 0.85), bandRnd);
+    float offsetX = (fxHash(vec2(bandY + 13.0, frameStep * 1.7)) - 0.5) * (u_p0 * 0.14) * activeBand;
+    vec2 guv = vec2(fract(uv.x + offsetX), uv.y);
+    float rgbOff = u_p1 * 0.025 * activeBand;
+    vec3 gCol = vec3(
+      sampleClamp(guv + vec2(rgbOff, 0.0)).r,
+      sampleClamp(guv).g,
+      sampleClamp(guv - vec2(rgbOff, 0.0)).b
+    );
+    if (activeBand > 0.5 && bandRnd > 0.92) {
+      gCol = mix(gCol, vec3(gCol.b, gCol.r, gCol.g), 0.55 * u_p1);
+    }
+    outColor = vec4(gCol, 1.0);
+    return;
+  }
+
+  // 8: Wave Distortion (p0 = amplitude, p1 = frequency, p2 = speed)
+  if (u_fxType == 8) {
+    float freq = 4.0 + u_p1 * 36.0;
+    float spd = u_time * (1.0 + u_p2 * 10.0);
+    vec2 wuv = uv + vec2(sin(uv.y * freq + spd), cos(uv.x * freq + spd)) * (u_p0 * 0.035);
+    outColor = sampleClamp(wuv);
+    return;
+  }
+
+  // 9: Signal Interference (p0 = intensity, p1 = bandFreq, p2 = noise)
+  if (u_fxType == 9) {
+    float band = 0.5 + 0.5 * sin(uv.y * (20.0 + u_p1 * 180.0) + u_time * 24.0);
+    float jit = (fxHash(vec2(floor(uv.y * 90.0), floor(u_time * 24.0))) - 0.5) * 0.04 * u_p0 * band;
+    vec3 col = sampleClamp(vec2(uv.x + jit, uv.y)).rgb;
+    float n = (fxHash(floor(uv * u_res) + vec2(u_time * 60.0)) - 0.5) * (u_p2 * 0.45);
+    col = mix(col, col * (0.75 + 0.5 * band), u_p0 * 0.7) + vec3(n);
+    outColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    return;
+  }
+
+  // 10: Directional Blur / Motion Blur (p0 = amount, p1 = angleRad)
+  if (u_fxType == 10) {
+    vec2 dir = vec2(cos(u_p1), sin(u_p1)) * u_texel * (u_p0 * 28.0);
+    vec3 acc = vec3(0.0);
+    for (int i = -4; i <= 4; i++) {
+      acc += sampleClamp(uv + dir * (float(i) * 0.25)).rgb;
+    }
+    outColor = vec4(acc / 9.0, 1.0);
+    return;
+  }
+
+  // 11: Radial Spin Blur (p0 = intensity, p1 = centerX, p2 = centerY)
+  if (u_fxType == 11) {
+    vec2 c = vec2(u_p1, u_p2);
+    vec2 d = uv - c;
+    float maxAng = u_p0 * 0.24;
+    vec3 acc = vec3(0.0);
+    for (int i = -4; i <= 4; i++) {
+      float a = (float(i) / 4.0) * maxAng;
+      float cs = cos(a);
+      float sn = sin(a);
+      vec2 ruv = c + vec2(d.x * cs - d.y * sn, d.x * sn + d.y * cs);
+      acc += sampleClamp(ruv).rgb;
+    }
+    outColor = vec4(acc / 9.0, 1.0);
+    return;
+  }
+
+  // 12: Lens Blur / Bokeh (p0 = radius, p1 = highlights)
+  if (u_fxType == 12) {
+    float rad = 1.0 + u_p0 * 16.0;
+    vec3 acc = vec3(0.0);
+    float wSum = 0.0;
+    for (int i = 0; i < 12; i++) {
+      float ang = float(i) * 0.5235988;
+      vec2 off = vec2(cos(ang), sin(ang)) * u_texel * rad;
+      vec3 s = sampleClamp(uv + off).rgb;
+      float lum = dot(s, vec3(0.299, 0.587, 0.114));
+      float w = 1.0 + pow(lum, 3.0) * u_p1 * 4.0;
+      acc += s * w;
+      wSum += w;
+    }
+    outColor = vec4(acc / max(1.0, wSum), 1.0);
+    return;
+  }
+
+  // 13: Light Rays (p0 = intensity, p1 = centerX, p2 = centerY, p3 = decay)
+  if (u_fxType == 13) {
+    vec2 c = vec2(u_p1, u_p2);
+    vec2 delta = (uv - c) * (0.045);
+    vec2 suv = uv;
+    vec3 rays = vec3(0.0);
+    float illum = 1.0;
+    for (int i = 0; i < 12; i++) {
+      suv -= delta;
+      vec3 s = sampleClamp(suv).rgb;
+      float lum = dot(s, vec3(0.2126, 0.7152, 0.0722));
+      rays += s * smoothstep(0.45, 0.95, lum) * illum;
+      illum *= (0.72 + u_p3 * 0.24);
+    }
+    vec3 base = sampleClamp(uv).rgb;
+    outColor = vec4(clamp(base + rays * (u_p0 * 0.18), 0.0, 1.0), 1.0);
+    return;
+  }
+
+  // 14: Lens Flare (p0 = intensity, p1 = centerX, p2 = centerY)
+  if (u_fxType == 14) {
+    vec3 base = sampleClamp(uv).rgb;
+    vec2 pos = vec2(u_p1, u_p2);
+    float d = length((uv - pos) * vec2(u_res.x / max(1.0, u_res.y), 1.0));
+    float core = exp(-d * 9.0);
+    float streak = exp(-abs(uv.y - pos.y) * 42.0) * exp(-abs(uv.x - pos.x) * 2.5);
+    vec2 ghostPos = vec2(1.0) - pos;
+    float ghost = smoothstep(0.14, 0.02, length(uv - mix(pos, ghostPos, 0.65))) * 0.35;
+    vec3 flareCol = vec3(1.0, 0.85, 0.65) * core + vec3(0.55, 0.8, 1.0) * (streak + ghost);
+    outColor = vec4(clamp(base + flareCol * (u_p0 * 1.15), 0.0, 1.0), 1.0);
+    return;
+  }
+
+  // 15: Light Leak (p0 = intensity, p1 = warmth, p2 = position)
+  if (u_fxType == 15) {
+    vec3 base = sampleClamp(uv).rgb;
+    vec2 src = vec2(u_p2, 0.15 + 0.7 * fract(u_p2 * 1.7));
+    float d = length(uv - src);
+    float mask = exp(-d * 2.2);
+    vec3 leak = mix(vec3(0.95, 0.35, 0.55), vec3(1.0, 0.48, 0.12), u_p1) * mask * (u_p0 * 1.2);
+    outColor = vec4(1.0 - (1.0 - base) * (1.0 - clamp(leak, 0.0, 1.0)), 1.0);
+    return;
+  }
+
+  // 16: Flash (p0 = intensity, p1 = decay)
+  if (u_fxType == 16) {
+    vec3 base = sampleClamp(uv).rgb;
+    float pulse = exp(-fract(u_time * 1.2) * (1.0 + u_p1 * 6.0));
+    outColor = vec4(clamp(base + vec3(pulse * u_p0 * 0.9), 0.0, 1.0), 1.0);
+    return;
+  }
+
+  // 17: Flicker (p0 = speed, p1 = intensity)
+  if (u_fxType == 17) {
+    vec3 base = sampleClamp(uv).rgb;
+    float f = 1.0 - u_p1 * 0.45 * (0.5 + 0.5 * sin(u_time * (8.0 + u_p0 * 48.0)) * fxHash(vec2(floor(u_time * 24.0), 3.1)));
+    outColor = vec4(clamp(base * f, 0.0, 1.0), 1.0);
+    return;
+  }
+
+  // 18: Film Noise (p0 = amount, p1 = size)
+  if (u_fxType == 18) {
+    vec3 base = sampleClamp(uv).rgb;
+    float cell = 1.0 + u_p1 * 3.0;
+    float n = (fxHash(floor((uv * u_res) / cell) + vec2(floor(u_time * 24.0) * 17.0)) - 0.5) * (u_p0 * 0.38);
+    outColor = vec4(clamp(base + vec3(n), 0.0, 1.0), 1.0);
+    return;
+  }
+
+  // 19: Dust & Scratches (p0 = density, p1 = intensity)
+  if (u_fxType == 19) {
+    vec3 base = sampleClamp(uv).rgb;
+    float tStep = floor(u_time * 16.0);
+    float scratchX = fxHash(vec2(floor(uv.x * 220.0), tStep * 0.5));
+    float scratch = step(1.0 - u_p0 * 0.035, scratchX) * 0.55;
+    float dust = step(1.0 - u_p0 * 0.015, fxHash(floor(uv * u_res * 0.35) + vec2(tStep))) * 0.7;
+    vec3 outC = clamp(base + vec3((scratch + dust) * u_p1), 0.0, 1.0);
+    outColor = vec4(outC, 1.0);
+    return;
+  }
+
+  // 20: Vintage Film (p0 = fade, p1 = warmth, p2 = vignette)
+  if (u_fxType == 20) {
+    vec3 c = sampleClamp(uv).rgb;
+    c = mix(c, c * vec3(1.06, 0.99, 0.88), u_p1);
+    c = c * (1.0 - u_p0 * 0.25) + vec3(u_p0 * 0.12);
+    float d = length(uv - 0.5) * 1.414;
+    c *= 1.0 - smoothstep(0.45, 1.15, d) * (u_p2 * 0.65);
+    outColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+    return;
+  }
+
+  // 21: Old Movie (p0 = sepia, p1 = scratches, p2 = flicker)
+  if (u_fxType == 21) {
+    vec3 c = sampleClamp(uv).rgb;
+    float lum = dot(c, vec3(0.299, 0.587, 0.114));
+    vec3 sep = vec3(lum * 1.12, lum * 0.94, lum * 0.72);
+    c = mix(c, sep, u_p0);
+    float tStep = floor(u_time * 18.0);
+    float sc = step(1.0 - u_p1 * 0.03, fxHash(vec2(floor(uv.x * 200.0), tStep))) * 0.45;
+    float flk = 1.0 - u_p2 * 0.25 * fxHash(vec2(tStep, 7.3));
+    outColor = vec4(clamp(c * flk + vec3(sc * 0.3), 0.0, 1.0), 1.0);
+    return;
+  }
+
+  // 22: Film Burn (p0 = intensity, p1 = exposure, p2 = warmth)
+  if (u_fxType == 22) {
+    vec3 base = sampleClamp(uv).rgb;
+    float edge = smoothstep(0.15, 0.95, length(uv - vec2(0.5 + 0.2 * sin(u_time * 2.0), 0.5)));
+    vec3 burnCol = mix(vec3(1.0, 0.25, 0.05), vec3(1.0, 0.65, 0.15), u_p2);
+    vec3 res = base * (1.0 + u_p1 * 0.45 * edge) + burnCol * (edge * u_p0 * 0.85);
+    outColor = vec4(clamp(res, 0.0, 1.0), 1.0);
+    return;
+  }
+
+  // 23: Black & White (p0 = contrast, p1 = tint -1..1)
+  if (u_fxType == 23) {
+    vec3 c = sampleClamp(uv).rgb;
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    lum = clamp((lum - 0.5) * (1.0 + u_p0 * 1.2) + 0.5, 0.0, 1.0);
+    vec3 bw = vec3(lum) + vec3(u_p1 * 0.08, 0.0, -u_p1 * 0.08);
+    outColor = vec4(clamp(bw, 0.0, 1.0), 1.0);
+    return;
+  }
+
+  // 24: Posterize (p0 = levels 2..24)
+  if (u_fxType == 24) {
+    vec3 c = sampleClamp(uv).rgb;
+    float lv = max(2.0, u_p0);
+    outColor = vec4(floor(c * lv + 0.5) / lv, 1.0);
+    return;
+  }
+
+  // 25: Invert (p0 = mix 0..1)
+  if (u_fxType == 25) {
+    vec3 c = sampleClamp(uv).rgb;
+    outColor = vec4(mix(c, 1.0 - c, u_p0), 1.0);
+    return;
+  }
+
+  // 26: Emboss (p0 = strength, p1 = angleRad)
+  if (u_fxType == 26) {
+    vec2 d = vec2(cos(u_p1), sin(u_p1)) * u_texel * 2.0;
+    vec3 c0 = sampleClamp(uv - d).rgb;
+    vec3 c1 = sampleClamp(uv + d).rgb;
+    vec3 diff = (c1 - c0) * (1.0 + u_p0 * 3.5) + vec3(0.5);
+    float lum = dot(diff, vec3(0.299, 0.587, 0.114));
+    outColor = vec4(clamp(vec3(lum), 0.0, 1.0), 1.0);
+    return;
+  }
+
+  // 27: Mosaic (p0 = blockSize px)
+  if (u_fxType == 27) {
+    float bs = max(2.0, u_p0);
+    vec2 cell = floor((uv * u_res) / bs) * bs + bs * 0.5;
+    outColor = sampleClamp(cell / u_res);
+    return;
+  }
+
+  // 28: Mirror (p0 = mode 0:H, 1:V, 2:Quad)
+  if (u_fxType == 28) {
+    vec2 muv = uv;
+    if (u_p0 < 0.5) {
+      muv.x = uv.x > 0.5 ? 1.0 - uv.x : uv.x;
+    } else if (u_p0 < 1.5) {
+      muv.y = uv.y > 0.5 ? 1.0 - uv.y : uv.y;
+    } else {
+      muv.x = uv.x > 0.5 ? 1.0 - uv.x : uv.x;
+      muv.y = uv.y > 0.5 ? 1.0 - uv.y : uv.y;
+    }
+    outColor = sampleClamp(muv);
+    return;
+  }
+
+  // 29: Edge Detection (p0 = strength, p1 = threshold)
+  vec2 tx = u_texel;
+  float tl = dot(sampleClamp(uv + vec2(-tx.x, -tx.y)).rgb, vec3(0.333));
+  float tr = dot(sampleClamp(uv + vec2(tx.x, -tx.y)).rgb, vec3(0.333));
+  float bl = dot(sampleClamp(uv + vec2(-tx.x, tx.y)).rgb, vec3(0.333));
+  float br = dot(sampleClamp(uv + vec2(tx.x, tx.y)).rgb, vec3(0.333));
+  float gx = (tr + br) - (tl + bl);
+  float gy = (bl + br) - (tl + tr);
+  float edge = sqrt(gx * gx + gy * gy) * (1.5 + u_p0 * 5.0);
+  edge = smoothstep(u_p1 * 0.5, u_p1 * 0.5 + 0.15, edge);
+  outColor = vec4(vec3(clamp(edge, 0.0, 1.0)), 1.0);
+}`
+
+const EFFECT_TYPE_INDEX: Record<EffectType, number> = {
+  'gaussian-blur': 0,
+  'radial-blur': 11,
+  'zoom-blur': 1,
+  'directional-blur': 10,
+  'motion-blur': 10,
+  'lens-blur': 12,
+  'glow-bloom': 2,
+  'light-rays': 13,
+  'lens-flare': 14,
+  'light-leak': 15,
+  flash: 16,
+  flicker: 17,
+  'lens-distortion': 3,
+  'camera-shake': 4,
+  'rgb-split': 5,
+  'vhs-scanlines': 6,
+  'digital-glitch': 7,
+  'wave-distortion': 8,
+  'signal-interference': 9,
+  'film-noise': 18,
+  'dust-scratches': 19,
+  'vintage-film': 20,
+  'old-movie': 21,
+  'film-burn': 22,
+  'black-white': 23,
+  posterize: 24,
+  invert: 25,
+  emboss: 26,
+  mosaic: 27,
+  mirror: 28,
+  'edge-detection': 29
+}
+
 function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
   const s = gl.createShader(type)
   if (!s) throw new Error('WebGL shader oluşturulamadı')
@@ -595,11 +1056,16 @@ export type PlaybackQuality = 1 | 0.5 | 0.25
 export class WebGLColorEngine {
   private gl: WebGL2RenderingContext
   private program: WebGLProgram
+  private fxProg: WebGLProgram
   private blurProg: WebGLProgram
   private postProg: WebGLProgram
   private videoTex: WebGLTexture
   private lutTex: WebGLTexture
   private curveTex: WebGLTexture
+  private fboFxA: WebGLFramebuffer | null = null
+  private texFxA: WebGLTexture | null = null
+  private fboFxB: WebGLFramebuffer | null = null
+  private texFxB: WebGLTexture | null = null
   private fboGrade: WebGLFramebuffer | null = null
   private texGrade: WebGLTexture | null = null
   private fboBlurH: WebGLFramebuffer | null = null
@@ -621,6 +1087,7 @@ export class WebGLColorEngine {
   private lastUploadedVideoTime = -1
 
   private loc: Record<string, WebGLUniformLocation | null>
+  private fxLoc: Record<string, WebGLUniformLocation | null>
   private blurLoc: Record<string, WebGLUniformLocation | null>
   private postLoc: Record<string, WebGLUniformLocation | null>
 
@@ -756,12 +1223,25 @@ export class WebGLColorEngine {
       if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
         throw new Error(`Post shader link hatası: ${gl.getProgramInfoLog(p)}`)
       }
-      const pLoc = gl.getAttribLocation(p, 'a_pos')
+  const pLoc = gl.getAttribLocation(p, 'a_pos')
       if (pLoc >= 0) {
         gl.enableVertexAttribArray(pLoc)
         gl.vertexAttribPointer(pLoc, 2, gl.FLOAT, false, 0, 0)
       }
       return p
+    }
+
+    this.fxProg = linkPass(FX_FRAG_SRC)
+    this.fxLoc = {
+      u_tex: gl.getUniformLocation(this.fxProg, 'u_tex'),
+      u_texel: gl.getUniformLocation(this.fxProg, 'u_texel'),
+      u_res: gl.getUniformLocation(this.fxProg, 'u_res'),
+      u_time: gl.getUniformLocation(this.fxProg, 'u_time'),
+      u_fxType: gl.getUniformLocation(this.fxProg, 'u_fxType'),
+      u_p0: gl.getUniformLocation(this.fxProg, 'u_p0'),
+      u_p1: gl.getUniformLocation(this.fxProg, 'u_p1'),
+      u_p2: gl.getUniformLocation(this.fxProg, 'u_p2'),
+      u_p3: gl.getUniformLocation(this.fxProg, 'u_p3')
     }
 
     this.blurProg = linkPass(BLUR_FRAG_SRC)
@@ -810,12 +1290,20 @@ export class WebGLColorEngine {
 
   private disposePostFbos(): void {
     const gl = this.gl
+    if (this.fboFxA) gl.deleteFramebuffer(this.fboFxA)
+    if (this.texFxA) gl.deleteTexture(this.texFxA)
+    if (this.fboFxB) gl.deleteFramebuffer(this.fboFxB)
+    if (this.texFxB) gl.deleteTexture(this.texFxB)
     if (this.fboGrade) gl.deleteFramebuffer(this.fboGrade)
     if (this.texGrade) gl.deleteTexture(this.texGrade)
     if (this.fboBlurH) gl.deleteFramebuffer(this.fboBlurH)
     if (this.texBlurH) gl.deleteTexture(this.texBlurH)
     if (this.fboBlurV) gl.deleteFramebuffer(this.fboBlurV)
     if (this.texBlurV) gl.deleteTexture(this.texBlurV)
+    this.fboFxA = null
+    this.texFxA = null
+    this.fboFxB = null
+    this.texFxB = null
     this.fboGrade = null
     this.texGrade = null
     this.fboBlurH = null
@@ -829,9 +1317,15 @@ export class WebGLColorEngine {
   private ensurePostFbos(w: number, h: number): void {
     if (this.fboW === w && this.fboH === h && this.fboGrade) return
     this.disposePostFbos()
+    const fa = this.createFboPair(w, h)
+    const fb = this.createFboPair(w, h)
     const g = this.createFboPair(w, h)
     const bh = this.createFboPair(w, h)
     const bv = this.createFboPair(w, h)
+    this.fboFxA = fa.fbo
+    this.texFxA = fa.tex
+    this.fboFxB = fb.fbo
+    this.texFxB = fb.tex
     this.fboGrade = g.fbo
     this.texGrade = g.tex
     this.fboBlurH = bh.fbo
@@ -940,7 +1434,9 @@ export class WebGLColorEngine {
     compareMode: 'none' | 'v-wipe' | 'h-wipe' | 'side-by-side' | 'original' = 'none',
     isPlaying = false,
     qualityScale: PlaybackQuality = 1,
-    forceUpload = false
+    forceUpload = false,
+    effects: ResolvedEffectStep[] = [],
+    clipLocalTime = 0
   ): boolean {
     const isVideo = 'videoWidth' in source
     const srcW = isVideo ? source.videoWidth : source.naturalWidth
@@ -958,7 +1454,6 @@ export class WebGLColorEngine {
     }
 
     gl.viewport(0, 0, canvas.width, canvas.height)
-    gl.useProgram(this.program)
     gl.bindVertexArray(this.vao)
 
     gl.activeTexture(gl.TEXTURE0)
@@ -986,6 +1481,179 @@ export class WebGLColorEngine {
         this.hasUploadedFrame = true
       }
     }
+
+    // Pass 0: Sıralı EFFECTS Yığını (Transform -> Effects -> Color Grading)
+    let sourceTex: WebGLTexture = this.videoTex
+    if (effects.length > 0) {
+      this.ensurePostFbos(canvas.width, canvas.height)
+      gl.useProgram(this.fxProg)
+      gl.uniform2f(this.fxLoc['u_texel'], 1 / canvas.width, 1 / canvas.height)
+      gl.uniform2f(this.fxLoc['u_res'], canvas.width, canvas.height)
+      gl.uniform1f(this.fxLoc['u_time'], clipLocalTime)
+      gl.uniform1i(this.fxLoc['u_tex'], 0)
+
+      for (let i = 0; i < effects.length; i++) {
+        const ef = effects[i]
+        const useB = i % 2 === 1
+        const targetFbo = useB ? this.fboFxB : this.fboFxA
+        const targetTex = useB ? this.texFxB : this.texFxA
+        gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo)
+        gl.activeTexture(gl.TEXTURE0)
+        gl.bindTexture(gl.TEXTURE_2D, sourceTex)
+
+        const fxIdx = EFFECT_TYPE_INDEX[ef.effectType] ?? 0
+        gl.uniform1i(this.fxLoc['u_fxType'], fxIdx)
+        const p = ef.params
+        let p0 = 0
+        let p1 = 0
+        let p2 = 0
+        let p3 = 0
+        switch (ef.effectType) {
+          case 'gaussian-blur':
+            p0 = (p.amount ?? 0) / 100
+            p1 = 0
+            break
+          case 'directional-blur':
+          case 'motion-blur':
+            p0 = (p.amount ?? 0) / 100
+            p1 = ((p.angle ?? 0) * Math.PI) / 180
+            break
+          case 'radial-blur':
+          case 'zoom-blur':
+            p0 = (p.intensity ?? 0) / 100
+            p1 = (p.centerX ?? 50) / 100
+            p2 = (p.centerY ?? 50) / 100
+            break
+          case 'lens-blur':
+            p0 = (p.radius ?? 36) / 100
+            p1 = (p.highlights ?? 45) / 100
+            break
+          case 'glow-bloom':
+            p0 = (p.threshold ?? 62) / 100
+            p1 = (p.radius ?? 45) / 100
+            p2 = (p.intensity ?? 55) / 100
+            break
+          case 'light-rays':
+            p0 = (p.intensity ?? 55) / 100
+            p1 = (p.centerX ?? 50) / 100
+            p2 = (p.centerY ?? 25) / 100
+            p3 = (p.decay ?? 72) / 100
+            break
+          case 'lens-flare':
+            p0 = (p.intensity ?? 60) / 100
+            p1 = (p.centerX ?? 35) / 100
+            p2 = (p.centerY ?? 30) / 100
+            break
+          case 'light-leak':
+            p0 = (p.intensity ?? 55) / 100
+            p1 = (p.warmth ?? 75) / 100
+            p2 = (p.position ?? 20) / 100
+            break
+          case 'flash':
+            p0 = (p.intensity ?? 60) / 100
+            p1 = (p.decay ?? 50) / 100
+            break
+          case 'flicker':
+            p0 = (p.speed ?? 55) / 100
+            p1 = (p.intensity ?? 40) / 100
+            break
+          case 'lens-distortion':
+            p0 = (p.amount ?? 0) / 100
+            break
+          case 'camera-shake': {
+            const actionBoost = (p.preset ?? 0) >= 0.5 ? 1.55 : 1.0
+            p0 = Math.min(1.5, ((p.speed ?? 38) / 100) * actionBoost)
+            p1 = Math.min(1.5, ((p.ampX ?? 22) / 100) * actionBoost)
+            p2 = Math.min(1.5, ((p.ampY ?? 22) / 100) * actionBoost)
+            p3 = Math.min(1.5, ((p.rotation ?? 15) / 100) * actionBoost)
+            break
+          }
+          case 'rgb-split':
+            p0 = (p.distance ?? 32) / 100
+            p1 = ((p.angle ?? 0) * Math.PI) / 180
+            p2 = p.edgeOnly ?? 0
+            break
+          case 'vhs-scanlines':
+            p0 = (p.lineDensity ?? 55) / 100
+            p1 = (p.colorShift ?? 40) / 100
+            p2 = (p.noise ?? 32) / 100
+            p3 = (p.tracking ?? 30) / 100
+            break
+          case 'digital-glitch':
+            p0 = (p.blockShift ?? 42) / 100
+            p1 = (p.intensity ?? 48) / 100
+            p2 = (p.seed ?? 16) / 100
+            break
+          case 'wave-distortion':
+            p0 = (p.amplitude ?? 30) / 100
+            p1 = (p.frequency ?? 35) / 100
+            p2 = (p.speed ?? 40) / 100
+            break
+          case 'signal-interference':
+            p0 = (p.intensity ?? 45) / 100
+            p1 = (p.bandFreq ?? 40) / 100
+            p2 = (p.noise ?? 50) / 100
+            break
+          case 'film-noise':
+            p0 = (p.amount ?? 35) / 100
+            p1 = (p.size ?? 25) / 100
+            break
+          case 'dust-scratches':
+            p0 = (p.density ?? 45) / 100
+            p1 = (p.intensity ?? 50) / 100
+            break
+          case 'vintage-film':
+            p0 = (p.fade ?? 40) / 100
+            p1 = (p.warmth ?? 55) / 100
+            p2 = (p.vignette ?? 45) / 100
+            break
+          case 'old-movie':
+            p0 = (p.sepia ?? 75) / 100
+            p1 = (p.scratches ?? 45) / 100
+            p2 = (p.flicker ?? 35) / 100
+            break
+          case 'film-burn':
+            p0 = (p.intensity ?? 55) / 100
+            p1 = (p.exposure ?? 60) / 100
+            p2 = (p.warmth ?? 80) / 100
+            break
+          case 'black-white':
+            p0 = (p.contrast ?? 35) / 100
+            p1 = (p.tint ?? 0) / 100
+            break
+          case 'posterize':
+            p0 = p.levels ?? 6
+            break
+          case 'invert':
+            p0 = (p.mix ?? 100) / 100
+            break
+          case 'emboss':
+            p0 = (p.strength ?? 55) / 100
+            p1 = ((p.angle ?? 45) * Math.PI) / 180
+            break
+          case 'mosaic':
+            p0 = p.blockSize ?? 24
+            break
+          case 'mirror':
+            p0 = p.mode ?? 0
+            break
+          case 'edge-detection':
+            p0 = (p.strength ?? 65) / 100
+            p1 = (p.threshold ?? 20) / 100
+            break
+        }
+        gl.uniform1f(this.fxLoc['u_p0'], p0)
+        gl.uniform1f(this.fxLoc['u_p1'], p1)
+        gl.uniform1f(this.fxLoc['u_p2'], p2)
+        gl.uniform1f(this.fxLoc['u_p3'], p3)
+        gl.drawArrays(gl.TRIANGLES, 0, 6)
+        if (targetTex) sourceTex = targetTex
+      }
+    }
+
+    gl.useProgram(this.program)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, sourceTex)
 
     this.ensureLut(lut)
     const hasCurves = this.ensureCurves(grade)
@@ -1232,6 +1900,7 @@ export class WebGLColorEngine {
     gl.deleteBuffer(this.vbo)
     gl.deleteVertexArray(this.vao)
     gl.deleteProgram(this.program)
+    gl.deleteProgram(this.fxProg)
     gl.deleteProgram(this.blurProg)
     gl.deleteProgram(this.postProg)
   }

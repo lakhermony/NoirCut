@@ -1,5 +1,6 @@
 import { cloneColorGrade, type ColorGrade } from '../../../shared/color'
 import { cloneCreditConfig } from '../../../shared/credits'
+import { cloneEffects } from '../../../shared/effects'
 import {
   cloneKeyframes,
   type CaseMarker,
@@ -70,6 +71,7 @@ export function cloneClipItem(c: TimelineClip, seen: Set<TimelineClip> = new Set
     credit: c.credit ? cloneCreditConfig(c.credit) : undefined,
     transform: c.transform ? { ...c.transform } : undefined,
     keyframes: cloneKeyframes(c.keyframes),
+    effects: cloneEffects(c.effects),
     audioEffects: c.audioEffects ? { ...c.audioEffects } : undefined,
     nestedClips: Array.isArray(c.nestedClips)
       ? c.nestedClips.map((child) => cloneClipItem(child, nextSeen))

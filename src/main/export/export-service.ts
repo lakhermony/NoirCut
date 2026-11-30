@@ -15,6 +15,7 @@ import { copyFileSync, existsSync, mkdtempSync, renameSync, rmSync, writeFileSyn
 import { cpus, tmpdir } from 'os'
 import { join, resolve } from 'path'
 import { probeHardwareEncoders } from './hw-probe'
+import { buildClipEffectsFilters } from './export-effects'
 import {
   buildAnalogFilmFilters,
   buildAspectMaskFilter,
@@ -578,18 +579,54 @@ export async function exportTimeline(
           `fade=t=in:st=0:d=${trS}:color=white`,
           `fade=t=out:st=${foS}:d=${trS}:color=white`
         )
-      } else if (c.transitionType === 'zoom-in') {
+      } else if (c.transitionType === 'zoom-in' || c.transitionType === 'zoom-transition') {
         vChain.push(
           `scale=w='trunc(iw*(1+0.35*max(0,1-t/${trS}))/2)*2':h='trunc(ih*(1+0.35*max(0,1-t/${trS}))/2)*2':eval=frame`,
           `crop=${width}:${height}`,
           `fade=t=in:st=0:d=${trS}:color=black`,
           `fade=t=out:st=${foS}:d=${trS}:color=black`
         )
+      } else if (c.transitionType === 'whip-pan') {
+        vChain.push(
+          `gblur=sigma='if(lt(t,${trS}),14*(1-t/${trS}),if(gt(t,${foS}),14*((t-${foS})/${trS}),0))':sigmaV=0.5`,
+          `fade=t=in:st=0:d=${trS}:color=black`
+        )
+      } else if (c.transitionType === 'glitch-transition') {
+        vChain.push(
+          `format=rgba,rgbashift=rh=14:bh=-14:edge=wrap:enable='lt(t,${trS})+gt(t,${foS})'`,
+          `fade=t=in:st=0:d=${trS}:color=black`
+        )
+      } else if (c.transitionType === 'flash-transition') {
+        vChain.push(
+          `fade=t=in:st=0:d=${trS}:color=white`,
+          `fade=t=out:st=${foS}:d=${trS}:color=white`
+        )
       } else {
         vChain.push(
           `fade=t=in:st=0:d=${trS}:color=black`,
           `fade=t=out:st=${foS}:d=${trS}:color=black`
         )
+      }
+    }
+
+    // EFFECTS Workspace Yığını (Transform -> Effects -> Color Grading)
+    if (c.effects && c.effects.some((e) => e.enabled)) {
+      if (vChain.length > 0) {
+        const preFxLbl = `vprefx_${segId}`
+        filterParts.push(`${streamLabel}${vChain.join(',')}[${preFxLbl}]`)
+        streamLabel = `[${preFxLbl}]`
+        vChain.length = 0
+      }
+      const fxRes = buildClipEffectsFilters({
+        inLabel: streamLabel,
+        segId,
+        clip: c,
+        width,
+        height
+      })
+      if (fxRes.parts.length > 0) {
+        filterParts.push(...fxRes.parts)
+        streamLabel = fxRes.outLabel
       }
     }
 

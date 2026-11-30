@@ -63,7 +63,17 @@ import CommandIsland from './components/CommandIsland'
 import AboutModal from './components/AboutModal'
 import ExportModal from './components/ExportModal'
 import ExportWorkspace, { type ExportQueueJob } from './components/ExportWorkspace'
+import EffectsLibraryPanel from './components/effects/EffectsLibraryPanel'
+import EffectStackPanel from './components/effects/EffectStackPanel'
 import GradeWorkspace from './components/GradeWorkspace'
+import {
+  createEffectInstance,
+  findEffectKeyframeAt,
+  sortEffectsByOrder,
+  type EffectEasing,
+  type EffectType,
+  type TimelineTransitionKind
+} from '../../shared/effects'
 import LeftPanel from './components/LeftPanel'
 import Monitor from './components/Monitor'
 import NoirLauncher from './components/NoirLauncher'
@@ -136,6 +146,7 @@ export default function App() {
   const [proxyPlaybackMode, setProxyPlaybackMode] = useState<ProxyPlaybackMode>('auto')
   const [proxyScale, setProxyScale] = useState<ProxyResolutionScale>('1/2')
   const [selectedClipIds, setSelectedClipIds] = useState<string[]>([])
+  const [selectedTransitionClipId, setSelectedTransitionClipId] = useState<string | null>(null)
   const selectedClipId = selectedClipIds[0] ?? null
 
   const setSelectedClipId = useCallback((id: string | null) => {
@@ -1076,6 +1087,305 @@ export default function App() {
       showToast(`Timeline'a eklendi (${targetLane}): ${m.name}`)
     },
     [mediaMap, dropMediaToLane, showToast]
+  )
+
+  const addEffectToClip = useCallback(
+    (clipId: string, effectType: EffectType) => {
+      const target = clips.find((c) => c.id === clipId)
+      if (!target || !isVideoLane(target.lane)) return
+      const existing = sortEffectsByOrder(target.effects)
+      const nextOrder = existing.length > 0 ? existing[existing.length - 1].order + 1 : 0
+      const fx = createEffectInstance(effectType, `fx_${nextId.current++}`, nextOrder)
+      recordHistory(`Efekt Ekle (${fx.name})`)
+      setClips((cs) =>
+        cs.map((c) =>
+          c.id === clipId ? { ...c, effects: [...sortEffectsByOrder(c.effects), fx] } : c
+        )
+      )
+      setSelectedClipId(clipId)
+      showToast(`Efekt eklendi: ${fx.name}`)
+    },
+    [clips, recordHistory, setSelectedClipId, showToast]
+  )
+
+  const toggleClipEffectBypass = useCallback(
+    (effectId: string) => {
+      const target = targetGradeClip ?? targetEditClip
+      if (!target) return
+      recordHistory('Efekt Bypass')
+      setClips((cs) =>
+        cs.map((c) =>
+          c.id === target.id
+            ? {
+                ...c,
+                effects: (c.effects ?? []).map((e) =>
+                  e.id === effectId ? { ...e, enabled: !e.enabled } : e
+                )
+              }
+            : c
+        )
+      )
+    },
+    [targetGradeClip, targetEditClip, recordHistory]
+  )
+
+  const removeClipEffect = useCallback(
+    (effectId: string) => {
+      const target = targetGradeClip ?? targetEditClip
+      if (!target) return
+      recordHistory('Efekt Kaldır')
+      setClips((cs) =>
+        cs.map((c) =>
+          c.id === target.id
+            ? {
+                ...c,
+                effects: (c.effects ?? [])
+                  .filter((e) => e.id !== effectId)
+                  .map((e, idx) => ({ ...e, order: idx }))
+              }
+            : c
+        )
+      )
+    },
+    [targetGradeClip, targetEditClip, recordHistory]
+  )
+
+  const reorderClipEffects = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      const target = targetGradeClip ?? targetEditClip
+      if (!target) return
+      recordHistory('Efekt Sırala')
+      setClips((cs) =>
+        cs.map((c) => {
+          if (c.id !== target.id) return c
+          const list = sortEffectsByOrder(c.effects)
+          if (
+            fromIndex < 0 ||
+            toIndex < 0 ||
+            fromIndex >= list.length ||
+            toIndex >= list.length
+          ) {
+            return c
+          }
+          const [moved] = list.splice(fromIndex, 1)
+          list.splice(toIndex, 0, moved)
+          return {
+            ...c,
+            effects: list.map((e, idx) => ({ ...e, order: idx }))
+          }
+        })
+      )
+    },
+    [targetGradeClip, targetEditClip, recordHistory]
+  )
+
+  const updateClipEffectParam = useCallback(
+    (effectId: string, param: string, value: number) => {
+      const target = targetGradeClip ?? targetEditClip
+      if (!target) return
+      const localTime = Math.max(0, Math.min(target.duration, player.time - target.start))
+      setClips((cs) =>
+        cs.map((c) => {
+          if (c.id !== target.id) return c
+          return {
+            ...c,
+            effects: (c.effects ?? []).map((e) => {
+              if (e.id !== effectId) return e
+              const hasParamKfs = (e.keyframes ?? []).some((k) => k.param === param)
+              if (!hasParamKfs) {
+                return { ...e, params: { ...e.params, [param]: value } }
+              }
+              const atCur = findEffectKeyframeAt(e, param, localTime)
+              const nextKfs = atCur
+                ? (e.keyframes ?? []).map((k) => (k.id === atCur.id ? { ...k, value } : k))
+                : [
+                    ...(e.keyframes ?? []),
+                    {
+                      id: `ekf_${nextId.current++}`,
+                      time: Number(localTime.toFixed(3)),
+                      param,
+                      value,
+                      easing: 'ease-in-out' as EffectEasing
+                    }
+                  ]
+              return { ...e, params: { ...e.params, [param]: value }, keyframes: nextKfs }
+            })
+          }
+        })
+      )
+    },
+    [targetGradeClip, targetEditClip, player.time]
+  )
+
+  const toggleClipEffectKeyframe = useCallback(
+    (effectId: string, param: string, currentValue: number) => {
+      const target = targetGradeClip ?? targetEditClip
+      if (!target) return
+      const localTime = Math.max(0, Math.min(target.duration, player.time - target.start))
+      recordHistory('Efekt Keyframe')
+      setClips((cs) =>
+        cs.map((c) => {
+          if (c.id !== target.id) return c
+          return {
+            ...c,
+            effects: (c.effects ?? []).map((e) => {
+              if (e.id !== effectId) return e
+              const atCur = findEffectKeyframeAt(e, param, localTime)
+              if (atCur) {
+                return {
+                  ...e,
+                  keyframes: (e.keyframes ?? []).filter((k) => k.id !== atCur.id)
+                }
+              }
+              return {
+                ...e,
+                keyframes: [
+                  ...(e.keyframes ?? []),
+                  {
+                    id: `ekf_${nextId.current++}`,
+                    time: Number(localTime.toFixed(3)),
+                    param,
+                    value: currentValue,
+                    easing: 'ease-in-out'
+                  }
+                ]
+              }
+            })
+          }
+        })
+      )
+    },
+    [targetGradeClip, targetEditClip, player.time, recordHistory]
+  )
+
+  const applyTransitionToClip = useCallback(
+    (clipId: string, transitionType: TimelineTransitionKind) => {
+      const target = clips.find((c) => c.id === clipId)
+      if (!target || !isVideoLane(target.lane)) return
+      recordHistory(`Geçiş Ekle (${transitionType})`)
+      setClips((cs) =>
+        cs.map((c) =>
+          c.id === clipId
+            ? {
+                ...c,
+                transitionType,
+                transitionDuration: c.transitionDuration ?? 0.5,
+                transitionEasing: c.transitionEasing ?? 'ease-in-out'
+              }
+            : c
+        )
+      )
+      setSelectedTransitionClipId(clipId)
+      showToast(`Geçiş uygulandı: ${transitionType}`)
+    },
+    [clips, recordHistory, showToast]
+  )
+
+  const updateClipTransition = useCallback(
+    (
+      clipId: string,
+      patch: { transitionDuration?: number; transitionEasing?: EffectEasing }
+    ) => {
+      setClips((cs) => cs.map((c) => (c.id === clipId ? { ...c, ...patch } : c)))
+    },
+    []
+  )
+
+  const removeClipTransition = useCallback(
+    (clipId: string) => {
+      recordHistory('Geçişi Kaldır')
+      setClips((cs) =>
+        cs.map((c) =>
+          c.id === clipId
+            ? { ...c, transitionType: 'none', transitionDuration: undefined }
+            : c
+        )
+      )
+      setSelectedTransitionClipId((cur) => (cur === clipId ? null : cur))
+    },
+    [recordHistory]
+  )
+
+  const handleFreezeFrame = useCallback(
+    (clipId: string, localTime: number) => {
+      const target = clips.find((c) => c.id === clipId)
+      if (!target) return
+      const freezeDur = 2.0
+      const srcTime = Number((target.in + localTime * ((target.speed ?? 100) / 100)).toFixed(3))
+      const cutAt = Number((target.start + localTime).toFixed(3))
+      recordHistory('Freeze Frame (Kare Dondur)')
+      setClips((cs) => {
+        const before: TimelineClip = {
+          ...target,
+          duration: Math.max(0.1, Number(localTime.toFixed(3)))
+        }
+        const frozen: TimelineClip = {
+          ...target,
+          id: `c_frz_${nextId.current++}`,
+          name: `${target.name} (Freeze)`,
+          start: cutAt,
+          in: srcTime,
+          duration: freezeDur,
+          speed: 25,
+          freezeAtSourceTime: srcTime,
+          keyframes: undefined
+        }
+        const after: TimelineClip | null =
+          target.duration - localTime > 0.1
+            ? {
+                ...target,
+                id: `c_aft_${nextId.current++}`,
+                start: Number((cutAt + freezeDur).toFixed(3)),
+                in: srcTime,
+                duration: Number((target.duration - localTime).toFixed(3))
+              }
+            : null
+        const out: TimelineClip[] = []
+        for (const c of cs) {
+          if (c.id === clipId) {
+            if (localTime > 0.08) out.push(before)
+            out.push(frozen)
+            if (after) out.push(after)
+          } else if (c.lane === target.lane && c.start >= cutAt) {
+            out.push({ ...c, start: Number((c.start + freezeDur).toFixed(3)) })
+          } else {
+            out.push(c)
+          }
+        }
+        return out
+      })
+      showToast(`Freeze Frame eklendi (${freezeDur}s @ ${srcTime.toFixed(2)}s)`)
+    },
+    [clips, recordHistory, showToast]
+  )
+
+  const setClipEffectKeyframeEasing = useCallback(
+    (effectId: string, param: string, easing: EffectEasing) => {
+      const target = targetGradeClip ?? targetEditClip
+      if (!target) return
+      const localTime = Math.max(0, Math.min(target.duration, player.time - target.start))
+      recordHistory('Efekt Keyframe Eğrisi')
+      setClips((cs) =>
+        cs.map((c) => {
+          if (c.id !== target.id) return c
+          return {
+            ...c,
+            effects: (c.effects ?? []).map((e) => {
+              if (e.id !== effectId) return e
+              const atCur = findEffectKeyframeAt(e, param, localTime)
+              if (!atCur) return e
+              return {
+                ...e,
+                keyframes: (e.keyframes ?? []).map((k) =>
+                  k.id === atCur.id ? { ...k, easing } : k
+                )
+              }
+            })
+          }
+        })
+      )
+    },
+    [targetGradeClip, targetEditClip, player.time, recordHistory]
   )
 
   const handleRemoveMedia = useCallback(
@@ -2583,21 +2893,34 @@ export default function App() {
               />
             ) : (
               <>
-                <LeftPanel
-              tab={tab}
-              width={leftWidth}
-              media={lib.items}
-              activeMediaId={lib.activeId}
-              busy={lib.busy}
-              errors={lib.errors}
-              onImport={lib.importMedia}
-              onSelectMedia={lib.setActiveId}
-              onAddMediaToTimeline={appendMediaToTimeline}
-              onRemoveMedia={handleRemoveMedia}
-              onDismissErrors={lib.clearErrors}
-              activeCreditTemplate={activeCredit.templateId}
-              onSelectCreditTemplate={handleSelectCreditTemplate}
-            />
+                {tab === 'EFFECTS' ? (
+                  <EffectsLibraryPanel
+                    width={leftWidth}
+                    hasTargetClip={Boolean(targetGradeClip)}
+                    onAddEffect={(effectType) => {
+                      if (targetGradeClip) addEffectToClip(targetGradeClip.id, effectType)
+                    }}
+                    onAddTransition={(trType) => {
+                      if (targetGradeClip) applyTransitionToClip(targetGradeClip.id, trType)
+                    }}
+                  />
+                ) : (
+                  <LeftPanel
+                    tab={tab}
+                    width={leftWidth}
+                    media={lib.items}
+                    activeMediaId={lib.activeId}
+                    busy={lib.busy}
+                    errors={lib.errors}
+                    onImport={lib.importMedia}
+                    onSelectMedia={lib.setActiveId}
+                    onAddMediaToTimeline={appendMediaToTimeline}
+                    onRemoveMedia={handleRemoveMedia}
+                    onDismissErrors={lib.clearErrors}
+                    activeCreditTemplate={activeCredit.templateId}
+                    onSelectCreditTemplate={handleSelectCreditTemplate}
+                  />
+                )}
             <div
               data-testid="left-panel-resizer"
               onPointerDown={startLeftResize}
@@ -2669,28 +2992,51 @@ export default function App() {
             >
               <div className="h-14 w-[2px] rounded-full bg-white/10 transition-all duration-150 group-hover:h-24 group-hover:bg-[var(--accent)]" />
             </div>
-            <RightPanel
-              tab={tab}
-              width={rightWidth}
-              activeClip={targetEditClip}
-              time={player.time}
-              onSeek={player.seek}
-              onUpdateClip={updateClip}
-              grade={activeGrade}
-              activeClipName={targetGradeClip?.name ?? null}
-              onGrade={updateActiveGrade}
-              onAutoWhiteBalance={handleAutoWhiteBalance}
-              wbPickerActive={wbPickerActive}
-              onToggleWbPicker={() => setWbPickerActive((v) => !v)}
-              credit={activeCredit}
+            {tab === 'EFFECTS' ? (
+              <EffectStackPanel
+                width={rightWidth}
+                clip={targetGradeClip}
+                selectedTransitionClip={
+                  selectedTransitionClipId
+                    ? clips.find((c) => c.id === selectedTransitionClipId) ?? null
+                    : null
+                }
+                time={player.time}
+                onToggleEffect={toggleClipEffectBypass}
+                onRemoveEffect={removeClipEffect}
+                onReorderEffects={reorderClipEffects}
+                onUpdateParam={updateClipEffectParam}
+                onToggleKeyframe={toggleClipEffectKeyframe}
+                onSetKeyframeEasing={setClipEffectKeyframeEasing}
+                onUpdateTransition={updateClipTransition}
+                onRemoveTransition={removeClipTransition}
+                onClearTransitionSelection={() => setSelectedTransitionClipId(null)}
+              />
+            ) : (
+              <RightPanel
+                tab={tab}
+                width={rightWidth}
+                activeClip={targetEditClip}
+                time={player.time}
+                onSeek={player.seek}
+                onUpdateClip={updateClip}
+                grade={activeGrade}
+                activeClipName={targetGradeClip?.name ?? null}
+                onGrade={updateActiveGrade}
+                onAutoWhiteBalance={handleAutoWhiteBalance}
+                wbPickerActive={wbPickerActive}
+                onToggleWbPicker={() => setWbPickerActive((v) => !v)}
+                credit={activeCredit}
               onCredit={handleUpdateCredit}
               onAddCreditToTimeline={handleAddCreditToTimeline}
               autoDucking={autoDucking}
               onToggleAutoDucking={handleToggleAutoDucking}
               onAddSoundscapeClip={handleAddSoundscapeClip}
+              onFreezeFrame={handleFreezeFrame}
               clips={clips}
               customLuts={Object.values(customLuts)}
             />
+            )}
               </>
             )}
           </div>
@@ -2767,6 +3113,13 @@ export default function App() {
             onAddAudioLane={addAudioLane}
             onRemoveLane={removeLane}
             onDropMediaToLane={dropMediaToLane}
+            onDropEffectToClip={addEffectToClip}
+            onDropTransitionToCut={applyTransitionToClip}
+            selectedTransitionClipId={selectedTransitionClipId}
+            onSelectTransition={(id) => {
+              setSelectedTransitionClipId(id)
+              if (id) setTab('EFFECTS')
+            }}
             onCutClipAt={cutClipAt}
             onGroupSelected={handleGroupSelected}
             onLinkSelected={handleLinkSelected}

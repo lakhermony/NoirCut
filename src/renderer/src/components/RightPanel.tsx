@@ -43,6 +43,7 @@ export default function RightPanel({
   autoDucking = false,
   onToggleAutoDucking,
   onAddSoundscapeClip,
+  onFreezeFrame,
   clips = [],
   customLuts = []
 }: {
@@ -52,6 +53,7 @@ export default function RightPanel({
   time?: number
   onSeek?: (t: number) => void
   onUpdateClip?: (id: string, patch: Partial<TimelineClip>) => void
+  onFreezeFrame?: (clipId: string, localTime: number) => void
   grade: ColorGrade
   activeClipName?: string | null
   onGrade: (g: ColorGrade) => void
@@ -257,6 +259,52 @@ export default function RightPanel({
               </div>
             }
           >
+            {/* Smooth Zoom In / Out Keyframe Presetleri */}
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                data-testid="preset-smooth-zoom-in"
+                disabled={!activeClip}
+                onClick={() => {
+                  if (!activeClip) return
+                  const dur = Math.max(0.2, activeClip.duration)
+                  const filtered = (activeClip.keyframes ?? []).filter((k) => k.param !== 'scale')
+                  patchClip({
+                    keyframeEasing: 'ease-in-out',
+                    keyframes: [
+                      ...filtered,
+                      { id: `kf-zi-0-${Date.now()}`, time: 0, param: 'scale', value: 100, easing: 'ease-in-out' },
+                      { id: `kf-zi-1-${Date.now()}`, time: Number(dur.toFixed(3)), param: 'scale', value: 125, easing: 'ease-in-out' }
+                    ]
+                  })
+                }}
+                className="rounded-full border border-[color:var(--border-subtle)] bg-[var(--bg-panel)] py-1 text-[9.5px] font-semibold text-white/80 transition hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-35"
+              >
+                Smooth Zoom In
+              </button>
+              <button
+                type="button"
+                data-testid="preset-smooth-zoom-out"
+                disabled={!activeClip}
+                onClick={() => {
+                  if (!activeClip) return
+                  const dur = Math.max(0.2, activeClip.duration)
+                  const filtered = (activeClip.keyframes ?? []).filter((k) => k.param !== 'scale')
+                  patchClip({
+                    keyframeEasing: 'ease-in-out',
+                    keyframes: [
+                      ...filtered,
+                      { id: `kf-zo-0-${Date.now()}`, time: 0, param: 'scale', value: 125, easing: 'ease-in-out' },
+                      { id: `kf-zo-1-${Date.now()}`, time: Number(dur.toFixed(3)), param: 'scale', value: 100, easing: 'ease-in-out' }
+                    ]
+                  })
+                }}
+                className="rounded-full border border-[color:var(--border-subtle)] bg-[var(--bg-panel)] py-1 text-[9.5px] font-semibold text-white/80 transition hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-35"
+              >
+                Smooth Zoom Out
+              </button>
+            </div>
+
             {/* Keyframe Eğri Modu (Ease-In-Out / Linear) */}
             <div className="flex items-center justify-between rounded-xl bg-black/25 px-2.5 py-1.5">
               <div className="flex items-center gap-1.5 text-[9px] text-white/55">
@@ -432,15 +480,49 @@ export default function RightPanel({
             <div className="space-y-1.5 rounded-md border border-white/10 bg-black/25 p-2">
               <div className="flex items-center justify-between text-[10px]">
                 <span className="font-semibold text-white/80">Speed Ramp (Hız Eğrisi)</span>
-                {activeClip?.speedRamp && activeClip.speedRamp.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => patchClip({ speedRamp: undefined })}
-                    className="text-[9px] text-white/50 hover:text-white"
-                  >
-                    Temizle
-                  </button>
-                )}
+                <div className="flex items-center gap-1.5">
+                  {activeClip && onFreezeFrame && (
+                    <button
+                      type="button"
+                      data-testid="freeze-frame-btn"
+                      onClick={() => onFreezeFrame(activeClip.id, localTime)}
+                      title="Playhead konumunda 2 saniyelik Kare Dondurma (Freeze Frame) ekle"
+                      className="rounded-full border border-[var(--accent)]/45 bg-[var(--accent)]/12 px-2 py-0.5 text-[9px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)]/25"
+                    >
+                      ❄ Freeze
+                    </button>
+                  )}
+                  {activeClip && (
+                    <button
+                      type="button"
+                      data-testid="add-speed-ramp-kf-btn"
+                      onClick={() => {
+                        const existing = activeClip.speedRamp ?? []
+                        const next = [
+                          ...existing,
+                          {
+                            id: `sr-${Date.now()}`,
+                            time: Number(localTime.toFixed(3)),
+                            speed: activeClip.speed ?? 100
+                          }
+                        ].sort((a, b) => a.time - b.time)
+                        patchClip({ speedRamp: next })
+                      }}
+                      className="rounded-full border border-white/15 bg-white/[0.04] px-2 py-0.5 text-[9px] text-white/80 hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                    >
+                      + Nokta
+                    </button>
+                  )}
+                  {activeClip?.speedRamp && activeClip.speedRamp.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => patchClip({ speedRamp: undefined })}
+                      className="text-[9px] text-white/50 hover:text-white"
+                    >
+                      Temizle
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="grid grid-cols-4 gap-1">
                 {(
