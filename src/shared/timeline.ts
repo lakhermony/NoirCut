@@ -489,6 +489,8 @@ export interface TimelineClip {
   groupId?: string | null
   /** Bağlı Video/Ses (Linked A/V) eş klip kimliği */
   linkedClipId?: string | null
+  /** Sesi Ayır sonrası J-Cut / L-Cut senkron farkı takibi için eş çift kimliği */
+  syncPairId?: string | null
   /** İç İçe Sekans (Nested Sequence / Compound Clip) alt klipleri */
   nestedClips?: TimelineClip[]
 }

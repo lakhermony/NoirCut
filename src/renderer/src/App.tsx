@@ -677,17 +677,29 @@ export default function App() {
         return cs
       }
       const newAudioId = `clip-${nextId.current++}`
+      const avGroupId = `avgrp-${nextId.current++}`
       const audioClip: TimelineClip = {
         ...curTarget,
         id: newAudioId,
         lane: 'A1',
         audioDetached: false,
         grade: undefined,
-        linkedClipId: curTarget.id
+        effects: undefined,
+        groupId: avGroupId,
+        linkedClipId: curTarget.id,
+        syncPairId: avGroupId
       }
       return cs
         .map((c) =>
-          c.id === curTarget.id ? { ...c, audioDetached: true, linkedClipId: newAudioId } : c
+          c.id === curTarget.id
+            ? {
+                ...c,
+                audioDetached: true,
+                groupId: avGroupId,
+                linkedClipId: newAudioId,
+                syncPairId: avGroupId
+              }
+            : c
         )
         .concat(audioClip)
     })
@@ -769,19 +781,34 @@ export default function App() {
     const ids = stateSnapshotRef.current.selectedClipIds
     if (ids.length === 0) return
     const idSet = new Set(ids)
-    const selClips = stateSnapshotRef.current.clips.filter((c) => idSet.has(c.id))
-    const allAlreadyGrouped =
-      selClips.length > 0 &&
-      Boolean(selClips[0].groupId) &&
-      selClips.every((c) => c.groupId === selClips[0].groupId)
+    const allClips = stateSnapshotRef.current.clips
+    const selClips = allClips.filter((c) => idSet.has(c.id))
+    const hasGroupOrLink = selClips.some((c) => Boolean(c.groupId) || Boolean(c.linkedClipId))
 
-    if (allAlreadyGrouped) {
-      const targetGroup = selClips[0].groupId
+    if (hasGroupOrLink) {
+      const targetGroups = new Set(
+        selClips.map((c) => c.groupId).filter((g): g is string => Boolean(g))
+      )
+      const targetLinks = new Set<string>()
+      for (const c of selClips) {
+        if (c.linkedClipId) {
+          targetLinks.add(c.id)
+          targetLinks.add(c.linkedClipId)
+        }
+      }
       recordHistory('Klip Grubunu Çöz')
       setClips((cs) =>
-        cs.map((c) => (c.groupId === targetGroup ? { ...c, groupId: null } : c))
+        cs.map((c) => {
+          const inGroup = Boolean(c.groupId && targetGroups.has(c.groupId))
+          const inLink =
+            targetLinks.has(c.id) || (c.linkedClipId ? targetLinks.has(c.linkedClipId) : false)
+          return inGroup || inLink ? { ...c, groupId: null, linkedClipId: null } : c
+        })
       )
-      showToast('Klip grubu çözüldü')
+      if (selectedClipId) {
+        setSelectedClipIds([selectedClipId])
+      }
+      showToast('Klip grubu / bağlantısı çözüldü')
     } else if (selClips.length >= 2) {
       const newGroupId = `grp-${Date.now()}`
       recordHistory(`Klipleri Grupla (${selClips.length})`)
@@ -790,7 +817,7 @@ export default function App() {
       )
       showToast(`${selClips.length} klip gruplandı`)
     }
-  }, [recordHistory, showToast])
+  }, [recordHistory, selectedClipId, showToast])
 
   const handleLinkSelected = useCallback(() => {
     const ids = stateSnapshotRef.current.selectedClipIds

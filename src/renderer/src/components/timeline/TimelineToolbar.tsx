@@ -27,6 +27,8 @@ export interface TimelineToolbarProps {
   clipsCount: number
   onDetachSelected: () => void
   canDetach: boolean
+  onGroupSelected?: () => void
+  groupActionMode?: 'ungroup' | 'group' | 'none'
   onMarkIn?: () => void
   onMarkOut?: () => void
   inPoint: number | null
@@ -73,6 +75,8 @@ export function TimelineToolbar({
   clipsCount,
   onDetachSelected,
   canDetach,
+  onGroupSelected,
+  groupActionMode = 'none',
   onMarkIn,
   onMarkOut,
   inPoint,
@@ -256,6 +260,26 @@ export function TimelineToolbar({
       >
         Sesi Ayır
       </button>
+      {onGroupSelected && (
+        <button
+          type="button"
+          data-testid="timeline-group-toggle-btn"
+          onClick={onGroupSelected}
+          disabled={groupActionMode === 'none'}
+          className={`chip disabled:opacity-30 ${
+            groupActionMode === 'ungroup'
+              ? '!border-[var(--accent)]/50 !text-[var(--accent)]'
+              : ''
+          }`}
+          title={
+            groupActionMode === 'ungroup'
+              ? 'Seçili bağlı/gruplu klipleri ayır (Ctrl+Shift+G)'
+              : 'Çoklu seçili klipleri grupla (Ctrl+Shift+G)'
+          }
+        >
+          {groupActionMode === 'group' ? 'Grupla' : 'Grubu Çöz'}
+        </button>
+      )}
 
       {/* NLE Giriş (I) ve Çıkış (O) Noktası Kontrolleri */}
       {(onMarkIn || onMarkOut) && (

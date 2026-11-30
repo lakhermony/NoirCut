@@ -1187,6 +1187,13 @@ export default function Timeline({
         clipsCount={clips.length}
         onDetachSelected={onDetachSelected}
         canDetach={canDetach}
+        onGroupSelected={onGroupSelected}
+        groupActionMode={(() => {
+          const sel = clips.filter((c) => selectedSet.has(c.id))
+          if (sel.some((c) => Boolean(c.groupId) || Boolean(c.linkedClipId))) return 'ungroup'
+          if (sel.length >= 2) return 'group'
+          return 'none'
+        })()}
         onMarkIn={onMarkIn}
         onMarkOut={onMarkOut}
         inPoint={inPoint}
@@ -1772,22 +1779,39 @@ export default function Timeline({
                               className="pointer-events-none flex shrink-0 items-center justify-between gap-1.5 border-b border-[color:var(--clip-divider)] bg-[var(--clip-header)] px-2 transition-colors duration-150"
                             >
                               <div className="flex min-w-0 items-center gap-1">
+                                {(c.groupId || c.linkedClipId) && (
+                                  <span
+                                    data-testid={`clip-link-icon-${c.id}`}
+                                    title="Bağlı / Gruplu Klip (Grubu Çöz: Ctrl+Shift+G)"
+                                    className="inline-flex shrink-0 items-center text-[var(--accent)]"
+                                  >
+                                    <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className="h-2.5 w-2.5">
+                                      <path d="M5.8 8.2a2.5 2.5 0 0 0 3.5.1l1.7-1.7a2.5 2.5 0 0 0-3.5-3.5l-.9.9" />
+                                      <path d="M8.2 5.8a2.5 2.5 0 0 0-3.5-.1L3 7.4a2.5 2.5 0 0 0 3.5 3.5l.9-.9" />
+                                    </svg>
+                                  </span>
+                                )}
                                 <span className="truncate text-[10px] font-medium leading-none tracking-[0.01em] text-[color:var(--text-primary)]">
                                   {c.name}
                                 </span>
+                                {c.syncPairId && (() => {
+                                  const partner = clips.find((o) => o.id !== c.id && o.syncPairId === c.syncPairId)
+                                  if (!partner) return null
+                                  const diff = round3(c.start - partner.start)
+                                  if (Math.abs(diff) < 0.05) return null
+                                  return (
+                                    <span
+                                      data-testid={`clip-sync-offset-${c.id}`}
+                                      title="Ayrılmış Video/Ses Senkron Farkı (J-Cut / L-Cut)"
+                                      className="shrink-0 rounded bg-amber-400/20 px-1 py-px font-mono text-[7.5px] font-bold text-amber-300"
+                                    >
+                                      {diff > 0 ? `+${diff.toFixed(1)}s` : `${diff.toFixed(1)}s`}
+                                    </span>
+                                  )
+                                })()}
                                 {c.nestedClips && c.nestedClips.length > 0 && (
                                   <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1 py-px font-mono text-[7.5px] font-bold text-[var(--accent)]">
                                     NEST({c.nestedClips.length})
-                                  </span>
-                                )}
-                                {c.groupId && (
-                                  <span className="shrink-0 rounded bg-white/10 px-1 py-px font-mono text-[7.5px] text-white/80">
-                                    GRP
-                                  </span>
-                                )}
-                                {c.linkedClipId && (
-                                  <span className="shrink-0 rounded bg-cyan-500/20 px-1 py-px font-mono text-[7.5px] text-cyan-300">
-                                    A/V
                                   </span>
                                 )}
                               </div>
@@ -2010,9 +2034,38 @@ export default function Timeline({
                               />
                             </div>
                             <div className="pointer-events-none absolute inset-x-0 top-0 flex h-[15px] items-center justify-between gap-1 border-b border-white/[0.06] bg-black/35 px-2">
-                              <span className="truncate text-[9.5px] font-medium leading-none text-[#D8E8F8]/90">
-                                {c.name}
-                              </span>
+                              <div className="flex min-w-0 items-center gap-1">
+                                {(c.groupId || c.linkedClipId) && (
+                                  <span
+                                    data-testid={`clip-link-icon-${c.id}`}
+                                    title="Bağlı / Gruplu Klip (Grubu Çöz: Ctrl+Shift+G)"
+                                    className="inline-flex shrink-0 items-center text-cyan-300"
+                                  >
+                                    <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" className="h-2.5 w-2.5">
+                                      <path d="M5.8 8.2a2.5 2.5 0 0 0 3.5.1l1.7-1.7a2.5 2.5 0 0 0-3.5-3.5l-.9.9" />
+                                      <path d="M8.2 5.8a2.5 2.5 0 0 0-3.5-.1L3 7.4a2.5 2.5 0 0 0 3.5 3.5l.9-.9" />
+                                    </svg>
+                                  </span>
+                                )}
+                                <span className="truncate text-[9.5px] font-medium leading-none text-[#D8E8F8]/90">
+                                  {c.name}
+                                </span>
+                                {c.syncPairId && (() => {
+                                  const partner = clips.find((o) => o.id !== c.id && o.syncPairId === c.syncPairId)
+                                  if (!partner) return null
+                                  const diff = round3(c.start - partner.start)
+                                  if (Math.abs(diff) < 0.05) return null
+                                  return (
+                                    <span
+                                      data-testid={`clip-sync-offset-${c.id}`}
+                                      title="Ayrılmış Video/Ses Senkron Farkı (J-Cut / L-Cut)"
+                                      className="shrink-0 rounded bg-amber-400/20 px-1 py-px font-mono text-[7.5px] font-bold text-amber-300"
+                                    >
+                                      {diff > 0 ? `+${diff.toFixed(1)}s` : `${diff.toFixed(1)}s`}
+                                    </span>
+                                  )
+                                })()}
+                              </div>
                               {clipW >= 68 && (
                                 <span className="shrink-0 font-mono text-[8px] leading-none text-cyan-300/85">
                                   {formatDb(c.gainDb)}
@@ -2390,8 +2443,14 @@ export default function Timeline({
               }}
               className="mt-1 flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium text-white/90 transition hover:bg-white/10"
             >
-              <span>Klipleri Grupla / Grubu Çöz</span>
-              <span className="font-mono text-[9.5px] text-white/45">Ctrl+G</span>
+              <span>
+                {clips.some(
+                  (c) => selectedSet.has(c.id) && (Boolean(c.groupId) || Boolean(c.linkedClipId))
+                )
+                  ? 'Grubu Çöz'
+                  : 'Grupla'}
+              </span>
+              <span className="font-mono text-[9.5px] text-white/45">Ctrl+Shift+G</span>
             </button>
           )}
           {onLinkSelected && selectedSet.size >= 1 && (
