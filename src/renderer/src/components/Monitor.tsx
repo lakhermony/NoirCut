@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildSvgGradeTables, isNeutralGrade, type ColorGrade } from '../../../shared/color'
-import { resolveActiveClipEffectsAt } from '../../../shared/effects'
+import {
+  resolveActiveClipEffectsAt,
+  resolveActiveEffectClipsAt,
+  type EffectClip
+} from '../../../shared/effects'
+import type { LaneMap } from '../../../shared/timeline'
 import type { CreditConfig } from '../../../shared/credits'
 import type { Lut3D } from '../../../shared/lut'
 import {
@@ -26,6 +31,8 @@ import { MonitorTransportBar } from './monitor/MonitorTransportBar'
 export default function Monitor({
   media,
   activeClip,
+  effectClips = [],
+  lanes,
   overlayLayers = [],
   registerOverlayVideoEl,
   registerVideoBufferEl,
@@ -73,6 +80,8 @@ export default function Monitor({
 }: {
   media: MediaItem | null
   activeClip?: TimelineClip | null
+  effectClips?: EffectClip[]
+  lanes?: LaneMap
   overlayLayers?: OverlayVisualLayer[]
   registerOverlayVideoEl?: (clipId: string, el: HTMLVideoElement | null) => void
   registerVideoBufferEl?: (slot: VideoSlot, el: HTMLVideoElement | null) => void
@@ -230,6 +239,7 @@ export default function Monitor({
       split ||
       effCompareMode !== 'none' ||
       Boolean(activeClip?.effects?.some((e) => e.enabled)) ||
+      Boolean(effectClips.some((ec) => ec.enabled)) ||
       Boolean(activeClip?.transitionType && activeClip.transitionType !== 'none'),
     [
       grade,
@@ -238,6 +248,7 @@ export default function Monitor({
       split,
       effCompareMode,
       activeClip?.effects,
+      effectClips,
       activeClip?.transitionType
     ]
   )
@@ -253,6 +264,8 @@ export default function Monitor({
     playing,
     playbackQuality,
     activeClip,
+    effectClips,
+    lanes,
     overlayLayers,
     fps: media?.fps || 25,
     duration,
@@ -268,6 +281,8 @@ export default function Monitor({
     playing,
     playbackQuality,
     activeClip,
+    effectClips,
+    lanes,
     overlayLayers,
     fps: media?.fps || 25,
     duration,
@@ -470,12 +485,21 @@ export default function Monitor({
         playing: isPl,
         playbackQuality: pq,
         activeClip: ac,
+        effectClips: ecs,
+        lanes: lns,
         time: curT
       } = latestRef.current
       const clipLocalTime = ac ? Math.max(0, curT - ac.start) : 0
-      const resolvedEffects = ac
-        ? resolveActiveClipEffectsAt(ac.effects, clipLocalTime, ac.keyframeEasing ?? 'ease-in-out')
-        : []
+      const resolvedEffects = [
+        ...(ac
+          ? resolveActiveClipEffectsAt(
+              ac.effects,
+              clipLocalTime,
+              ac.keyframeEasing ?? 'ease-in-out'
+            )
+          : []),
+        ...resolveActiveEffectClipsAt(ecs, lns, curT)
+      ]
       if (ac?.transitionType && ac.transitionType !== 'none') {
         const trDur = Math.max(0.1, ac.transitionDuration ?? 0.5)
         if (clipLocalTime <= trDur) {
@@ -601,6 +625,8 @@ export default function Monitor({
     effWipe,
     playbackQuality,
     activeClip?.effects,
+    effectClips,
+    lanes,
     renderFrame
   ])
 

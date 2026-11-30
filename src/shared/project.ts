@@ -3,6 +3,7 @@
  */
 import type { ColorGrade } from './color'
 import type { CreditConfig } from './credits'
+import type { EffectClip } from './effects'
 import type { Lut3D } from './lut'
 import type {
   CaseMarker,
@@ -25,6 +26,7 @@ export interface NoirCutProject {
   activeMediaId: string | null
   mediaRefs: ProjectMediaRef[]
   clips: TimelineClip[]
+  effectClips?: EffectClip[]
   lanes: LaneMap
   customLuts: Record<string, Lut3D>
   draftCredit: CreditConfig

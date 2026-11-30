@@ -87,6 +87,22 @@ export interface EffectInstance {
   keyframes?: EffectKeyframe[]
 }
 
+/**
+ * Timeline FX / Video kanalında bağımsız, taşınabilir ve süre ayarlı Efekt Klibi (Adjustment / FX Block).
+ */
+export interface EffectClip {
+  id: string
+  trackId: string
+  startTime: number
+  duration: number
+  effectType: EffectType
+  name: string
+  enabled: boolean
+  params: Record<string, number>
+  keyframes?: EffectKeyframe[]
+  easing?: EffectEasing
+}
+
 export const EFFECT_CATEGORIES: Array<{ id: 'all' | EffectCategory; label: string }> = [
   { id: 'all', label: 'Tümü' },
   { id: 'glitch', label: 'Glitch & Distortion' },
@@ -594,6 +610,94 @@ export function cloneEffects(
     params: { ...ef.params },
     keyframes: ef.keyframes ? ef.keyframes.map((k) => ({ ...k })) : undefined
   }))
+}
+
+export function createEffectClip(
+  effectType: EffectType,
+  id: string,
+  trackId: string,
+  startTime: number,
+  duration = 2.0
+): EffectClip {
+  const entry = getEffectCatalogEntry(effectType)
+  const params: Record<string, number> = {}
+  for (const p of entry.params) {
+    params[p.key] = p.defaultValue
+  }
+  return {
+    id,
+    trackId,
+    startTime: Math.max(0, Number(startTime.toFixed(3))),
+    duration: Math.max(0.2, Number(duration.toFixed(3))),
+    effectType,
+    name: entry.name,
+    enabled: true,
+    params
+  }
+}
+
+export function cloneEffectClips(
+  effectClips: EffectClip[] | undefined
+): EffectClip[] | undefined {
+  if (!effectClips) return undefined
+  return effectClips.map((ec) => ({
+    ...ec,
+    params: { ...ec.params },
+    keyframes: ec.keyframes ? ec.keyframes.map((k) => ({ ...k })) : undefined
+  }))
+}
+
+function fxTrackSortRank(trackId: string): number {
+  const up = trackId.toUpperCase()
+  const n = parseInt(up.replace(/^[A-Z]+/, ''), 10) || 1
+  // V1..Vn önce (alttan üste), ardından FX1..FXn (alttan üste)
+  return up.startsWith('FX') ? 1000 + n : n
+}
+
+export function resolveActiveEffectClipsAt(
+  effectClips: readonly EffectClip[] | undefined,
+  lanes: Record<string, { muted?: boolean; hidden?: boolean }> | undefined,
+  globalTime: number
+): ResolvedEffectStep[] {
+  if (!effectClips || effectClips.length === 0) return []
+  const active = effectClips
+    .filter((ec) => {
+      if (!ec.enabled) return false
+      const laneSt = lanes?.[ec.trackId]
+      if (laneSt?.hidden || laneSt?.muted) return false
+      return globalTime >= ec.startTime && globalTime < ec.startTime + ec.duration
+    })
+    .slice()
+    .sort((a, b) => fxTrackSortRank(a.trackId) - fxTrackSortRank(b.trackId))
+
+  return active.map((ec, idx) => {
+    const localTime = Math.max(0, globalTime - ec.startTime)
+    const entry = getEffectCatalogEntry(ec.effectType)
+    const resolvedParams: Record<string, number> = {}
+    const asInst: EffectInstance = {
+      id: ec.id,
+      effectType: ec.effectType,
+      name: ec.name,
+      enabled: ec.enabled,
+      order: idx,
+      params: ec.params,
+      keyframes: ec.keyframes
+    }
+    for (const meta of entry.params) {
+      resolvedParams[meta.key] = evaluateEffectParamAt(
+        asInst,
+        meta.key,
+        localTime,
+        ec.easing ?? 'ease-in-out'
+      )
+    }
+    return {
+      id: ec.id,
+      effectType: ec.effectType,
+      order: idx,
+      params: resolvedParams
+    }
+  })
 }
 
 export function sortEffectsByOrder(

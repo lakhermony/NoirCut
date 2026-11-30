@@ -15,7 +15,7 @@ import { copyFileSync, existsSync, mkdtempSync, renameSync, rmSync, writeFileSyn
 import { cpus, tmpdir } from 'os'
 import { join, resolve } from 'path'
 import { probeHardwareEncoders } from './hw-probe'
-import { buildClipEffectsFilters } from './export-effects'
+import { buildClipEffectsFilters, buildTimelineEffectClipsFilters } from './export-effects'
 import {
   buildAnalogFilmFilters,
   buildAspectMaskFilter,
@@ -807,6 +807,18 @@ export async function exportTimeline(
     filterParts.push(...subOverlay.filterParts)
     currentVLabel = subOverlay.nextVLabel
   })
+
+  const fxClipsRes = buildTimelineEffectClipsFilters({
+    inLabel: currentVLabel,
+    effectClips: req.effectClips,
+    lanes: req.lanes,
+    width,
+    height
+  })
+  if (fxClipsRes.parts.length > 0) {
+    filterParts.push(...fxClipsRes.parts)
+    currentVLabel = fxClipsRes.outLabel
+  }
 
   const aspectMask = buildAspectMaskFilter(settings.aspectMaskBurnIn, width, height)
   filterParts.push(

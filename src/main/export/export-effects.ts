@@ -2,10 +2,11 @@ import {
   evaluateEffectParamAt,
   getEffectParamKeyframes,
   sortEffectsByOrder,
+  type EffectClip,
   type EffectEasing,
   type EffectInstance
 } from '../../shared/effects'
-import type { TimelineClip } from '../../shared/timeline'
+import type { LaneMap, TimelineClip } from '../../shared/timeline'
 
 export interface ClipEffectsFilterResult {
   parts: string[]
@@ -346,6 +347,83 @@ export function buildClipEffectsFilters(opts: {
         break
       }
     }
+  }
+
+  return { parts, outLabel: curLabel }
+}
+
+/**
+ * Birleştirilmiş video kanallarının (`V1`, `V2`...) üzerine zaman aralıklı `EffectClip`
+ * bloklarını alttan üste kanal sırasıyla uygular.
+ */
+export function buildTimelineEffectClipsFilters(opts: {
+  inLabel: string
+  effectClips: readonly EffectClip[] | undefined
+  lanes: LaneMap
+  width: number
+  height: number
+}): ClipEffectsFilterResult {
+  if (!opts.effectClips || opts.effectClips.length === 0) {
+    return { parts: [], outLabel: opts.inLabel }
+  }
+  const active = opts.effectClips
+    .filter((ec) => {
+      if (!ec.enabled || ec.duration <= 0.02) return false
+      const st = opts.lanes?.[ec.trackId]
+      return !st?.hidden && !st?.muted
+    })
+    .slice()
+    .sort((a, b) => {
+      const rank = (t: string) => {
+        const up = t.toUpperCase()
+        const n = parseInt(up.replace(/^[A-Z]+/, ''), 10) || 1
+        return up.startsWith('FX') ? 1000 + n : n
+      }
+      return rank(a.trackId) - rank(b.trackId)
+    })
+
+  if (active.length === 0) {
+    return { parts: [], outLabel: opts.inLabel }
+  }
+
+  const parts: string[] = []
+  let curLabel = opts.inLabel
+
+  for (let i = 0; i < active.length; i++) {
+    const ec = active[i]
+    const inst: EffectInstance = {
+      id: ec.id,
+      effectType: ec.effectType,
+      name: ec.name,
+      enabled: ec.enabled,
+      order: i,
+      params: ec.params,
+      keyframes: ec.keyframes
+    }
+    const baseL = `fxb_base_${i}`
+    const inL = `fxb_in_${i}`
+    const outL = `fxb_out_${i}`
+    const fxRes = buildClipEffectsFilters({
+      inLabel: `[${inL}]`,
+      segId: `fxc_${i}`,
+      clip: {
+        duration: ec.duration,
+        effects: [inst],
+        keyframeEasing: ec.easing ?? 'ease-in-out'
+      },
+      width: opts.width,
+      height: opts.height
+    })
+    if (fxRes.parts.length === 0) continue
+
+    const t0 = Math.max(0, ec.startTime).toFixed(4)
+    const t1 = Math.max(0, ec.startTime + ec.duration).toFixed(4)
+    parts.push(`${curLabel}split=2[${baseL}][${inL}]`)
+    parts.push(...fxRes.parts)
+    parts.push(
+      `[${baseL}]${fxRes.outLabel}overlay=enable='between(t,${t0},${t1})':shortest=1[${outL}]`
+    )
+    curLabel = `[${outL}]`
   }
 
   return { parts, outLabel: curLabel }

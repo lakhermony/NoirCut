@@ -8,17 +8,22 @@
 
 import type { ColorGrade } from './color'
 import type { CreditConfig } from './credits'
-import type { EffectInstance } from './effects'
+import type { EffectClip, EffectInstance } from './effects'
 import { evaluateParameterAtMediaTick } from '../core/clip-ops'
 import { secondsToMediaTicks, ticksToFFmpegSeconds } from '../core/timebase'
 import type { Keyframe as CoreKeyframe } from '../core/types/timeline'
 import type { Lut3D } from './lut'
 
 export type LaneId = string
+export const DEFAULT_FX_LANES: LaneId[] = ['FX1']
 export const DEFAULT_VIDEO_LANES: LaneId[] = ['V2', 'V1']
 export const DEFAULT_AUDIO_LANES: LaneId[] = ['A1', 'A2']
-export const LANES: LaneId[] = ['V2', 'V1', 'A1', 'A2']
+export const LANES: LaneId[] = ['FX1', 'V2', 'V1', 'A1', 'A2']
 export const AUDIO_LANES: LaneId[] = ['A1', 'A2']
+
+export function isFxLane(id: LaneId): boolean {
+  return /^FX\d+$/i.test(id)
+}
 
 export function isVideoLane(id: LaneId): boolean {
   return /^V\d+$/i.test(id)
@@ -29,7 +34,7 @@ export function isAudioLane(id: LaneId): boolean {
 }
 
 export function laneNumber(id: LaneId): number {
-  const n = parseInt(id.slice(1), 10)
+  const n = parseInt(id.replace(/^[A-Za-z]+/, ''), 10)
   return Number.isFinite(n) && n > 0 ? n : 1
 }
 
@@ -47,7 +52,7 @@ export function normalizeLanesMap(
   }
   if (lanes) {
     for (const [k, v] of Object.entries(lanes)) {
-      if (isVideoLane(k) || isAudioLane(k)) {
+      if (isFxLane(k) || isVideoLane(k) || isAudioLane(k)) {
         result[k.toUpperCase()] = {
           muted: Boolean(v?.muted),
           solo: Boolean(v?.solo),
@@ -61,7 +66,7 @@ export function normalizeLanesMap(
   if (clips) {
     for (const c of clips) {
       const k = c.lane?.toUpperCase()
-      if (k && (isVideoLane(k) || isAudioLane(k)) && !result[k]) {
+      if (k && (isFxLane(k) || isVideoLane(k) || isAudioLane(k)) && !result[k]) {
         result[k] = { muted: false, solo: false }
       }
     }
@@ -71,11 +76,19 @@ export function normalizeLanesMap(
 
 /**
  * Kanalları profesyonel NLE sırasına dizer:
- * Video kanalları yukarısı üstte olacak şekilde azalan (V3, V2, V1),
- * Ses kanalları artan (A1, A2, A3) sıradadır.
+ * FX kanalları en üstte (FX2, FX1), Video kanalları ortada azalan (V3, V2, V1),
+ * Ses kanalları altta artan (A1, A2, A3) sıradadır.
  */
 export function orderLanes(lanes: LaneMap, clips?: Array<{ lane: LaneId }>): LaneId[] {
   const norm = normalizeLanesMap(lanes, clips)
+  const fxLanes = Object.keys(norm)
+    .filter(isFxLane)
+    .sort((a, b) => {
+      const oa = norm[a]?.order
+      const ob = norm[b]?.order
+      if (typeof oa === 'number' && typeof ob === 'number' && oa !== ob) return oa - ob
+      return laneNumber(b) - laneNumber(a)
+    })
   const vLanes = Object.keys(norm)
     .filter(isVideoLane)
     .sort((a, b) => {
@@ -92,7 +105,14 @@ export function orderLanes(lanes: LaneMap, clips?: Array<{ lane: LaneId }>): Lan
       if (typeof oa === 'number' && typeof ob === 'number' && oa !== ob) return oa - ob
       return laneNumber(a) - laneNumber(b)
     })
-  return [...vLanes, ...aLanes]
+  return [...fxLanes, ...vLanes, ...aLanes]
+}
+
+export function nextFxLaneId(lanes: LaneMap): LaneId {
+  const maxN = Object.keys(lanes)
+    .filter(isFxLane)
+    .reduce((m, id) => Math.max(m, laneNumber(id)), 1)
+  return `FX${maxN + 1}`
 }
 
 /** Video kompozisyon sırası: alt kattan üst kata (V1, V2, V3...). */
@@ -484,6 +504,7 @@ export type LaneMap = Record<LaneId, LaneState>
 
 export function defaultLanes(): LaneMap {
   return {
+    FX1: { muted: false, solo: false },
     V2: { muted: false, solo: false },
     V1: { muted: false, solo: false },
     A1: { muted: false, solo: false },
@@ -761,6 +782,7 @@ export interface SubtitleExportOverlay {
 
 export interface ExportRequest {
   clips: TimelineClip[]
+  effectClips?: EffectClip[]
   lanes: LaneMap
   customLuts?: Record<string, Lut3D>
   creditOverlays?: Record<string, CreditExportOverlay>

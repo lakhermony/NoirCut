@@ -5,6 +5,7 @@ import {
   findEffectKeyframeAt,
   getEffectCatalogEntry,
   sortEffectsByOrder,
+  type EffectClip,
   type EffectEasing,
   type EffectInstance
 } from '../../../../shared/effects'
@@ -13,6 +14,7 @@ import type { KeyframeEasing, TimelineClip } from '../../../../shared/timeline'
 export default function EffectStackPanel({
   width = 304,
   clip,
+  selectedEffectClip,
   selectedTransitionClip,
   time,
   onToggleEffect,
@@ -21,12 +23,19 @@ export default function EffectStackPanel({
   onUpdateParam,
   onToggleKeyframe,
   onSetKeyframeEasing,
+  onToggleEffectClipBypass,
+  onRemoveEffectClip,
+  onUpdateEffectClipParam,
+  onToggleEffectClipKeyframe,
+  onSetEffectClipKeyframeEasing,
+  onClearEffectClipSelection,
   onUpdateTransition,
   onRemoveTransition,
   onClearTransitionSelection
 }: {
   width?: number
   clip: TimelineClip | null
+  selectedEffectClip?: EffectClip | null
   selectedTransitionClip?: TimelineClip | null
   time: number
   onToggleEffect: (effectId: string) => void
@@ -35,6 +44,12 @@ export default function EffectStackPanel({
   onUpdateParam: (effectId: string, param: string, value: number) => void
   onToggleKeyframe: (effectId: string, param: string, currentValue: number) => void
   onSetKeyframeEasing: (effectId: string, param: string, easing: EffectEasing) => void
+  onToggleEffectClipBypass?: (effectClipId: string) => void
+  onRemoveEffectClip?: (effectClipId: string) => void
+  onUpdateEffectClipParam?: (effectClipId: string, param: string, value: number) => void
+  onToggleEffectClipKeyframe?: (effectClipId: string, param: string, currentValue: number) => void
+  onSetEffectClipKeyframeEasing?: (effectClipId: string, param: string, easing: EffectEasing) => void
+  onClearEffectClipSelection?: () => void
   onUpdateTransition?: (clipId: string, patch: { transitionDuration?: number; transitionEasing?: KeyframeEasing }) => void
   onRemoveTransition?: (clipId: string) => void
   onClearTransitionSelection?: () => void
@@ -44,6 +59,199 @@ export default function EffectStackPanel({
 
   const ordered = sortEffectsByOrder(clip?.effects)
   const localTime = clip ? Math.max(0, Math.min(clip.duration, time - clip.start)) : 0
+
+  // Seçili bir Timeline EffectClip bloğu varsa Sağ Panel FX Blok Denetçisine dönüşür
+  if (selectedEffectClip) {
+    const meta = getEffectCatalogEntry(selectedEffectClip.effectType)
+    const fxLocalTime = Math.max(
+      0,
+      Math.min(selectedEffectClip.duration, time - selectedEffectClip.startTime)
+    )
+    const asInst: EffectInstance = {
+      id: selectedEffectClip.id,
+      effectType: selectedEffectClip.effectType,
+      name: selectedEffectClip.name,
+      enabled: selectedEffectClip.enabled,
+      order: 0,
+      params: selectedEffectClip.params,
+      keyframes: selectedEffectClip.keyframes
+    }
+    return (
+      <aside
+        data-testid="effect-clip-inspector-panel"
+        style={{ width }}
+        className="glass flex h-full shrink-0 flex-col overflow-hidden"
+      >
+        <div className="flex items-center justify-between border-b border-[color:var(--border-subtle)] px-4 py-3">
+          <div className="min-w-0">
+            <div className="panel-title text-[var(--accent)]">FX Blok Denetçisi</div>
+            <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+              {selectedEffectClip.trackId} · {selectedEffectClip.startTime.toFixed(2)}s (
+              {selectedEffectClip.duration.toFixed(2)}s)
+            </div>
+          </div>
+          {onClearEffectClipSelection && (
+            <button
+              type="button"
+              onClick={onClearEffectClipSelection}
+              className="chip !py-0.5 !text-[9.5px]"
+            >
+              Klip Stack
+            </button>
+          )}
+        </div>
+
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+          <div
+            className={`rounded-2xl border bg-[var(--bg-surface)] p-3 transition ${
+              selectedEffectClip.enabled
+                ? 'border-[color:var(--border-subtle)]'
+                : 'border-white/10 opacity-65'
+            }`}
+          >
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 font-mono text-[8px] font-bold text-[var(--accent)]">
+                  {meta.badge}
+                </span>
+                <span className="truncate text-[11px] font-semibold text-white/95">
+                  {selectedEffectClip.name}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  data-testid={`fxclip-bypass-${selectedEffectClip.id}`}
+                  onClick={() => onToggleEffectClipBypass?.(selectedEffectClip.id)}
+                  className={`rounded-full px-2 py-0.5 font-mono text-[9px] font-bold transition ${
+                    selectedEffectClip.enabled
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'border border-white/15 bg-black/40 text-white/45'
+                  }`}
+                >
+                  fx
+                </button>
+                <button
+                  type="button"
+                  data-testid={`fxclip-remove-${selectedEffectClip.id}`}
+                  onClick={() => onRemoveEffectClip?.(selectedEffectClip.id)}
+                  className="flex h-5 w-5 items-center justify-center rounded-full text-[10px] text-white/40 transition hover:bg-crimson/20 hover:text-crimson"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {meta.params.map((p) => {
+                const liveVal = evaluateEffectParamAt(
+                  asInst,
+                  p.key,
+                  fxLocalTime,
+                  selectedEffectClip.easing ?? 'ease-in-out'
+                )
+                const activeKf = findEffectKeyframeAt(asInst, p.key, fxLocalTime)
+                const hasKfs = asInst.keyframes?.some((k) => k.param === p.key) ?? false
+                const currentEasing: EffectEasing =
+                  activeKf?.easing ?? selectedEffectClip.easing ?? 'ease-in-out'
+
+                if (p.presets && p.presets.length > 0) {
+                  return (
+                    <div key={p.key} className="space-y-1">
+                      <span className="text-[10px] text-white/75">{p.label}</span>
+                      <div className="flex flex-wrap gap-1">
+                        {p.presets.map((pr) => (
+                          <button
+                            key={pr.label}
+                            type="button"
+                            disabled={!selectedEffectClip.enabled}
+                            onClick={() =>
+                              onUpdateEffectClipParam?.(selectedEffectClip.id, p.key, pr.value)
+                            }
+                            className={`rounded-full border px-2.5 py-0.5 text-[9.5px] font-semibold transition disabled:opacity-40 ${
+                              Math.round(liveVal) === pr.value
+                                ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
+                                : 'border-[color:var(--border-subtle)] bg-black/30 text-white/65 hover:text-white'
+                            }`}
+                          >
+                            {pr.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                }
+
+                return (
+                  <div key={p.key} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <span className="text-white/75">{p.label}</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-[10px] text-[var(--accent)]">
+                          {Math.round(liveVal)}
+                          {p.unit ?? ''}
+                        </span>
+                        {activeKf && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSetEffectClipKeyframeEasing?.(
+                                selectedEffectClip.id,
+                                p.key,
+                                currentEasing === 'linear' ? 'ease-in-out' : 'linear'
+                              )
+                            }
+                            className="rounded border border-white/15 bg-black/40 px-1.5 py-0.2 font-mono text-[8px] text-white/75 hover:border-[var(--accent)]"
+                          >
+                            {currentEasing === 'linear' ? 'LIN' : 'EASE'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onToggleEffectClipKeyframe?.(
+                              selectedEffectClip.id,
+                              p.key,
+                              liveVal
+                            )
+                          }
+                          className={`text-[11px] leading-none transition ${
+                            activeKf
+                              ? 'text-[var(--accent)] drop-shadow-[0_0_6px_var(--accent-glow)]'
+                              : hasKfs
+                                ? 'text-amber-300/80 hover:text-[var(--accent)]'
+                                : 'text-white/30 hover:text-white/80'
+                          }`}
+                        >
+                          ◆
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={p.min}
+                      max={p.max}
+                      step={p.step}
+                      value={liveVal}
+                      disabled={!selectedEffectClip.enabled}
+                      onChange={(e) =>
+                        onUpdateEffectClipParam?.(
+                          selectedEffectClip.id,
+                          p.key,
+                          Number(e.target.value)
+                        )
+                      }
+                      className="h-1.5 w-full cursor-pointer accent-[var(--accent)] disabled:opacity-40"
+                    />
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      </aside>
+    )
+  }
 
   // Seçili bir geçiş kapsülü varsa Sağ Panel Geçiş Denetçisine dönüşür
   if (

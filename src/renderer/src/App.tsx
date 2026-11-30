@@ -33,6 +33,7 @@ import {
   isVideoLane,
   laneNumber,
   nextAudioLaneId,
+  nextFxLaneId,
   nextVideoLaneId,
   normalizeLanesMap,
   projectEnd,
@@ -67,9 +68,11 @@ import EffectsLibraryPanel from './components/effects/EffectsLibraryPanel'
 import EffectStackPanel from './components/effects/EffectStackPanel'
 import GradeWorkspace from './components/GradeWorkspace'
 import {
+  createEffectClip,
   createEffectInstance,
   findEffectKeyframeAt,
   sortEffectsByOrder,
+  type EffectClip,
   type EffectEasing,
   type EffectType,
   type TimelineTransitionKind
@@ -146,6 +149,8 @@ export default function App() {
   const [proxyPlaybackMode, setProxyPlaybackMode] = useState<ProxyPlaybackMode>('auto')
   const [proxyScale, setProxyScale] = useState<ProxyResolutionScale>('1/2')
   const [selectedClipIds, setSelectedClipIds] = useState<string[]>([])
+  const [effectClips, setEffectClips] = useState<EffectClip[]>([])
+  const [selectedEffectClipId, setSelectedEffectClipId] = useState<string | null>(null)
   const [selectedTransitionClipId, setSelectedTransitionClipId] = useState<string | null>(null)
   const selectedClipId = selectedClipIds[0] ?? null
 
@@ -1036,6 +1041,16 @@ export default function App() {
     showToast(`${newLane} ses kanalı eklendi`)
   }, [recordHistory, showToast])
 
+  const addFxLane = useCallback(() => {
+    const newLane = nextFxLaneId(stateSnapshotRef.current.lanes)
+    recordHistory(`Efekt Kanalı Ekle (${newLane})`)
+    setLanes((ls) => ({
+      ...ls,
+      [newLane]: { muted: false, solo: false }
+    }))
+    showToast(`${newLane} efekt kanalı eklendi`)
+  }, [recordHistory, showToast])
+
   const removeLane = useCallback(
     (lane: LaneId) => {
       if (laneNumber(lane) <= 2) return
@@ -1256,6 +1271,133 @@ export default function App() {
       )
     },
     [targetGradeClip, targetEditClip, player.time, recordHistory]
+  )
+
+  const addEffectClipAt = useCallback(
+    (effectType: EffectType, trackId?: LaneId, startTime?: number) => {
+      const targetTrack = trackId ?? 'FX1'
+      const atTime =
+        typeof startTime === 'number' && Number.isFinite(startTime)
+          ? Math.max(0, startTime)
+          : Math.max(0, player.time)
+      const ec = createEffectClip(
+        effectType,
+        `fxc_${nextId.current++}`,
+        targetTrack,
+        atTime,
+        2.0
+      )
+      setLanes((ls) => (ls[targetTrack] ? ls : { ...ls, [targetTrack]: { muted: false, solo: false } }))
+      setEffectClips((prev) => [...prev, ec])
+      setSelectedEffectClipId(ec.id)
+      setSelectedTransitionClipId(null)
+      showToast(`${ec.name} (${targetTrack} @ ${ec.startTime.toFixed(1)}s)`)
+    },
+    [player.time, showToast]
+  )
+
+  const updateEffectClip = useCallback((id: string, patch: Partial<EffectClip>) => {
+    setEffectClips((prev) => prev.map((ec) => (ec.id === id ? { ...ec, ...patch } : ec)))
+  }, [])
+
+  const toggleEffectClipBypass = useCallback((id: string) => {
+    setEffectClips((prev) =>
+      prev.map((ec) => (ec.id === id ? { ...ec, enabled: !ec.enabled } : ec))
+    )
+  }, [])
+
+  const removeEffectClip = useCallback((id: string) => {
+    setEffectClips((prev) => prev.filter((ec) => ec.id !== id))
+    setSelectedEffectClipId((cur) => (cur === id ? null : cur))
+  }, [])
+
+  const updateEffectClipParam = useCallback(
+    (id: string, param: string, value: number) => {
+      const target = effectClips.find((ec) => ec.id === id)
+      if (!target) return
+      const localTime = Math.max(0, Math.min(target.duration, player.time - target.startTime))
+      setEffectClips((prev) =>
+        prev.map((ec) => {
+          if (ec.id !== id) return ec
+          const hasKfs = (ec.keyframes ?? []).some((k) => k.param === param)
+          if (!hasKfs) {
+            return { ...ec, params: { ...ec.params, [param]: value } }
+          }
+          const atCur = findEffectKeyframeAt(ec, param, localTime)
+          const nextKfs = atCur
+            ? (ec.keyframes ?? []).map((k) => (k.id === atCur.id ? { ...k, value } : k))
+            : [
+                ...(ec.keyframes ?? []),
+                {
+                  id: `eckf_${nextId.current++}`,
+                  time: Number(localTime.toFixed(3)),
+                  param,
+                  value,
+                  easing: ec.easing ?? 'ease-in-out'
+                }
+              ]
+          return { ...ec, params: { ...ec.params, [param]: value }, keyframes: nextKfs }
+        })
+      )
+    },
+    [effectClips, player.time]
+  )
+
+  const toggleEffectClipKeyframe = useCallback(
+    (id: string, param: string, currentValue: number) => {
+      const target = effectClips.find((ec) => ec.id === id)
+      if (!target) return
+      const localTime = Math.max(0, Math.min(target.duration, player.time - target.startTime))
+      setEffectClips((prev) =>
+        prev.map((ec) => {
+          if (ec.id !== id) return ec
+          const atCur = findEffectKeyframeAt(ec, param, localTime)
+          if (atCur) {
+            return {
+              ...ec,
+              keyframes: (ec.keyframes ?? []).filter((k) => k.id !== atCur.id)
+            }
+          }
+          return {
+            ...ec,
+            keyframes: [
+              ...(ec.keyframes ?? []),
+              {
+                id: `eckf_${nextId.current++}`,
+                time: Number(localTime.toFixed(3)),
+                param,
+                value: currentValue,
+                easing: ec.easing ?? 'ease-in-out'
+              }
+            ]
+          }
+        })
+      )
+    },
+    [effectClips, player.time]
+  )
+
+  const setEffectClipKeyframeEasing = useCallback(
+    (id: string, param: string, easing: EffectEasing) => {
+      const target = effectClips.find((ec) => ec.id === id)
+      if (!target) return
+      const localTime = Math.max(0, Math.min(target.duration, player.time - target.startTime))
+      setEffectClips((prev) =>
+        prev.map((ec) => {
+          if (ec.id !== id) return ec
+          const atCur = findEffectKeyframeAt(ec, param, localTime)
+          if (!atCur) return { ...ec, easing }
+          return {
+            ...ec,
+            easing,
+            keyframes: (ec.keyframes ?? []).map((k) =>
+              k.id === atCur.id ? { ...k, easing } : k
+            )
+          }
+        })
+      )
+    },
+    [effectClips, player.time]
   )
 
   const applyTransitionToClip = useCallback(
@@ -2305,6 +2447,7 @@ export default function App() {
       const useRange = Boolean(exportSettings.useInOutRange && (inPoint !== null || outPoint !== null))
       const res = await window.noircut.exportProject({
         clips,
+        effectClips,
         lanes,
         customLuts,
         creditOverlays,
@@ -2445,6 +2588,7 @@ export default function App() {
         const subtitleOverlays = buildSubtitleOverlays(job.settings)
         const res = await window.noircut.exportProject({
           clips,
+          effectClips,
           lanes,
           customLuts,
           creditOverlays,
@@ -2586,7 +2730,9 @@ export default function App() {
         cut()
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault()
-        if (e.shiftKey || rippleMode) {
+        if (selectedEffectClipId) {
+          removeEffectClip(selectedEffectClipId)
+        } else if (e.shiftKey || rippleMode) {
           rippleDeleteSelected()
         } else {
           deleteSelected()
@@ -2896,9 +3042,9 @@ export default function App() {
                 {tab === 'EFFECTS' ? (
                   <EffectsLibraryPanel
                     width={leftWidth}
-                    hasTargetClip={Boolean(targetGradeClip)}
+                    hasTargetClip
                     onAddEffect={(effectType) => {
-                      if (targetGradeClip) addEffectToClip(targetGradeClip.id, effectType)
+                      addEffectClipAt(effectType, 'FX1', player.time)
                     }}
                     onAddTransition={(trType) => {
                       if (targetGradeClip) applyTransitionToClip(targetGradeClip.id, trType)
@@ -2933,6 +3079,8 @@ export default function App() {
             <Monitor
               media={monitorMedia}
               activeClip={player.activePrimaryClip ?? targetGradeClip}
+              effectClips={effectClips}
+              lanes={lanes}
               overlayLayers={player.overlayVisualClips}
               registerOverlayVideoEl={player.registerOverlayVideoEl}
               registerVideoBufferEl={player.registerVideoBufferEl}
@@ -2996,6 +3144,11 @@ export default function App() {
               <EffectStackPanel
                 width={rightWidth}
                 clip={targetGradeClip}
+                selectedEffectClip={
+                  selectedEffectClipId
+                    ? effectClips.find((ec) => ec.id === selectedEffectClipId) ?? null
+                    : null
+                }
                 selectedTransitionClip={
                   selectedTransitionClipId
                     ? clips.find((c) => c.id === selectedTransitionClipId) ?? null
@@ -3008,6 +3161,12 @@ export default function App() {
                 onUpdateParam={updateClipEffectParam}
                 onToggleKeyframe={toggleClipEffectKeyframe}
                 onSetKeyframeEasing={setClipEffectKeyframeEasing}
+                onToggleEffectClipBypass={toggleEffectClipBypass}
+                onRemoveEffectClip={removeEffectClip}
+                onUpdateEffectClipParam={updateEffectClipParam}
+                onToggleEffectClipKeyframe={toggleEffectClipKeyframe}
+                onSetEffectClipKeyframeEasing={setEffectClipKeyframeEasing}
+                onClearEffectClipSelection={() => setSelectedEffectClipId(null)}
                 onUpdateTransition={updateClipTransition}
                 onRemoveTransition={removeClipTransition}
                 onClearTransitionSelection={() => setSelectedTransitionClipId(null)}
@@ -3111,9 +3270,21 @@ export default function App() {
             onReorderLane={reorderLane}
             onAddVideoLane={addVideoLane}
             onAddAudioLane={addAudioLane}
+            onAddFxLane={addFxLane}
             onRemoveLane={removeLane}
             onDropMediaToLane={dropMediaToLane}
             onDropEffectToClip={addEffectToClip}
+            effectClips={effectClips}
+            selectedEffectClipId={selectedEffectClipId}
+            onSelectEffectClip={(id) => {
+              setSelectedEffectClipId(id)
+              if (id) {
+                setSelectedTransitionClipId(null)
+                setTab('EFFECTS')
+              }
+            }}
+            onUpdateEffectClip={updateEffectClip}
+            onDropEffectClipToLane={addEffectClipAt}
             onDropTransitionToCut={applyTransitionToClip}
             selectedTransitionClipId={selectedTransitionClipId}
             onSelectTransition={(id) => {

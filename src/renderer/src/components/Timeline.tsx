@@ -9,6 +9,7 @@ import {
   formatDb,
   isAudioLane,
   isCreditClip,
+  isFxLane,
   isLaneAudible,
   isVideoLane,
   laneNumber,
@@ -27,7 +28,7 @@ import FilmstripCanvas from './FilmstripCanvas'
 import ClipRubberbandOverlay from './ClipRubberbandOverlay'
 import { MEDIA_DRAG_TYPE } from './LeftPanel'
 import { EFFECT_DRAG_TYPE, TRANSITION_DRAG_TYPE } from './effects/EffectsLibraryPanel'
-import type { EffectType, TimelineTransitionKind } from '../../../shared/effects'
+import type { EffectClip, EffectType, TimelineTransitionKind } from '../../../shared/effects'
 import WaveformCanvas from './WaveformCanvas'
 import { MAX_ZOOM, STEPS } from './timeline/TimelineConstants'
 import { CaseMarkerPopover } from './timeline/CaseMarkerPopover'
@@ -91,9 +92,15 @@ export default function Timeline({
   onReorderLane,
   onAddVideoLane,
   onAddAudioLane,
+  onAddFxLane,
   onRemoveLane,
   onDropMediaToLane,
   onDropEffectToClip,
+  effectClips = [],
+  selectedEffectClipId = null,
+  onSelectEffectClip,
+  onUpdateEffectClip,
+  onDropEffectClipToLane,
   onDropTransitionToCut,
   selectedTransitionClipId,
   onSelectTransition,
@@ -160,9 +167,15 @@ export default function Timeline({
   onReorderLane?: (lane: LaneId, dir: -1 | 1) => void
   onAddVideoLane?: () => void
   onAddAudioLane?: () => void
+  onAddFxLane?: () => void
   onRemoveLane?: (lane: LaneId) => void
   onDropMediaToLane: (mediaId: string, lane: LaneId, dropTimeSec?: number) => void
   onDropEffectToClip?: (clipId: string, effectType: EffectType) => void
+  effectClips?: EffectClip[]
+  selectedEffectClipId?: string | null
+  onSelectEffectClip?: (id: string | null) => void
+  onUpdateEffectClip?: (id: string, patch: Partial<EffectClip>) => void
+  onDropEffectClipToLane?: (effectType: EffectType, trackId: LaneId, startTime: number) => void
   onDropTransitionToCut?: (clipId: string, transitionType: TimelineTransitionKind) => void
   selectedTransitionClipId?: string | null
   onSelectTransition?: (clipId: string | null) => void
@@ -917,6 +930,119 @@ export default function Timeline({
     window.addEventListener('pointercancel', onUp)
   }
 
+  const startEffectClipDrag = (
+    e: React.PointerEvent,
+    ec: EffectClip,
+    mode: 'move' | 'trim-left' | 'trim-right'
+  ) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    e.preventDefault()
+    onSelectEffectClip?.(ec.id)
+    if (lanes[ec.trackId]?.locked) return
+
+    const startX = e.clientX
+    const origStart = ec.startTime
+    const origDur = ec.duration
+    const origEnd = round3(origStart + origDur)
+    const snapThresholdSec = SNAP_THRESHOLD_PX / Math.max(1, pps)
+
+    const buildTargets = (forLane: LaneId): SnapTarget[] => {
+      const curTime = timeRef ? timeRef.current : time
+      const targets: SnapTarget[] = [
+        { time: 0, priority: 1 },
+        { time: round3(curTime), priority: 1 }
+      ]
+      for (const o of clipsRef.current) {
+        targets.push({ time: round3(o.start), priority: 1 }, { time: clipEndExact(o), priority: 1 })
+      }
+      for (const other of effectClips) {
+        if (other.id === ec.id) continue
+        const p = other.trackId === forLane ? 0 : 1
+        targets.push(
+          { time: round3(other.startTime), priority: p },
+          { time: round3(other.startTime + other.duration), priority: p }
+        )
+      }
+      for (const mk of markers) targets.push({ time: round3(mk.time), priority: 1 })
+      return targets
+    }
+
+    const onMove = (ev: PointerEvent) => {
+      const dt = (ev.clientX - startX) / Math.max(1, pps)
+      if (mode === 'move') {
+        let nextTrack = ec.trackId
+        const laneEl = document
+          .elementFromPoint(ev.clientX, ev.clientY)
+          ?.closest('[data-lane-row]') as HTMLElement | null
+        const hoveredLane = laneEl?.dataset.laneRow
+        if (hoveredLane && (isFxLane(hoveredLane) || isVideoLane(hoveredLane)) && !lanes[hoveredLane]?.locked) {
+          nextTrack = hoveredLane
+        }
+        let nextStart = Math.max(0, round3(origStart + dt))
+        if (snap) {
+          const spanSnap = findStrictSnapForSpan(
+            nextStart,
+            origDur,
+            buildTargets(nextTrack),
+            snapThresholdSec
+          )
+          if (spanSnap) {
+            nextStart = Math.max(0, spanSnap.start)
+            setSnapGuideTime(spanSnap.guide)
+          } else {
+            setSnapGuideTime(null)
+          }
+        }
+        onUpdateEffectClip?.(ec.id, { startTime: nextStart, trackId: nextTrack })
+        return
+      }
+
+      if (mode === 'trim-left') {
+        let nextStart = Math.max(0, Math.min(origEnd - 0.2, round3(origStart + dt)))
+        if (snap) {
+          const snapped = findStrictSnap(nextStart, buildTargets(ec.trackId), snapThresholdSec)
+          if (snapped !== null && snapped >= 0 && snapped <= origEnd - 0.2) {
+            nextStart = snapped
+            setSnapGuideTime(snapped)
+          } else {
+            setSnapGuideTime(null)
+          }
+        }
+        onUpdateEffectClip?.(ec.id, {
+          startTime: nextStart,
+          duration: Math.max(0.2, round3(origEnd - nextStart))
+        })
+        return
+      }
+
+      let nextEnd = Math.max(origStart + 0.2, round3(origEnd + dt))
+      if (snap) {
+        const snapped = findStrictSnap(nextEnd, buildTargets(ec.trackId), snapThresholdSec)
+        if (snapped !== null && snapped >= origStart + 0.2) {
+          nextEnd = snapped
+          setSnapGuideTime(snapped)
+        } else {
+          setSnapGuideTime(null)
+        }
+      }
+      onUpdateEffectClip?.(ec.id, {
+        duration: Math.max(0.2, round3(nextEnd - origStart))
+      })
+    }
+
+    const onUp = () => {
+      setSnapGuideTime(null)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }
+
   // Boş alanda Sol Tık + Kaydırma = Marquee (Rubber-Band) Seçim Kutusu | Tek Tık = Seçimi Temizle & Playhead Taşı
   const startTrackAreaPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
@@ -1104,26 +1230,47 @@ export default function Timeline({
                   +A
                 </button>
               )}
+              {onAddFxLane && (
+                <button
+                  type="button"
+                  data-testid="add-fx-lane-btn"
+                  onClick={onAddFxLane}
+                  title="Yeni Efekt Kanalı Ekle (FX2, FX3...)"
+                  className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-px font-mono text-[8.5px] font-bold text-purple-400 transition hover:border-purple-400 hover:bg-purple-400/15 active:scale-95"
+                >
+                  +FX
+                </button>
+              )}
             </div>
           </div>
           {orderedLanes.map((lane) => {
             const st = lanes[lane] ?? { muted: false, solo: false }
             const audible = isLaneAudible(lanes, lane)
+            const isFx = isFxLane(lane)
             const isVideo = isVideoLane(lane)
             const n = laneNumber(lane)
-            const rowH = lane === 'V1' ? 80 : isVideo ? 74 : 46
-            const laneSub =
-              lane === 'V1'
+            const rowH = isFx ? 44 : lane === 'V1' ? 80 : isVideo ? 74 : 46
+            const laneSub = isFx
+              ? `Efekt ${n}`
+              : lane === 'V1'
                 ? 'Video 1'
                 : lane === 'V2'
                   ? 'Video 2'
                   : isVideo
                     ? `Video ${n}`
                     : `Ses ${n}`
-            const laneColor =
-              lane === 'V1' ? 'var(--accent)' : isVideo ? '#8B5CF6' : '#06B6D4'
+            const laneColor = isFx
+              ? '#A855F7'
+              : lane === 'V1'
+                ? 'var(--accent)'
+                : isVideo
+                  ? '#8B5CF6'
+                  : '#06B6D4'
             const isExtraEmpty =
-              n > 2 && onRemoveLane && clips.every((c) => c.lane !== lane)
+              (isFx ? n > 1 : n > 2) &&
+              onRemoveLane &&
+              clips.every((c) => c.lane !== lane) &&
+              effectClips.every((ec) => ec.trackId !== lane)
             return (
               <div
                 key={lane}
@@ -1403,9 +1550,11 @@ export default function Timeline({
             {/* Kanal Satırları: Dinamik V* ve A* kanalları */}
             {orderedLanes.map((lane) => {
               const laneClips = clips.filter((c) => c.lane === lane)
+              const laneFxClips = effectClips.filter((ec) => ec.trackId === lane)
               const laneAudible = isLaneAudible(lanes, lane)
+              const isFx = isFxLane(lane)
               const isVideo = isVideoLane(lane)
-              const rowH = lane === 'V1' ? 80 : isVideo ? 74 : 46
+              const rowH = isFx ? 44 : lane === 'V1' ? 80 : isVideo ? 74 : 46
               const clipInnerH = rowH - 6
               const headerH = isVideo ? 18 : 15
               const waveformTrayH = lane === 'V1' ? 18 : 17
@@ -1448,7 +1597,8 @@ export default function Timeline({
                   onDragOver={(e) => {
                     if (
                       e.dataTransfer.types.includes(MEDIA_DRAG_TYPE) ||
-                      e.dataTransfer.types.includes(TRANSITION_DRAG_TYPE)
+                      e.dataTransfer.types.includes(TRANSITION_DRAG_TYPE) ||
+                      ((isFx || isVideo) && e.dataTransfer.types.includes(EFFECT_DRAG_TYPE))
                     ) {
                       e.preventDefault()
                     }
@@ -1456,7 +1606,12 @@ export default function Timeline({
                   onDrop={(e) => {
                     e.preventDefault()
                     const rect = e.currentTarget.getBoundingClientRect()
-                    const dropTimeSec = Math.max(0, (e.clientX - rect.left) / pps)
+                    const dropTimeSec = Math.max(0, round3((e.clientX - rect.left) / pps))
+                    const fxType = e.dataTransfer.getData(EFFECT_DRAG_TYPE) as EffectType | ''
+                    if (fxType && (isFx || isVideo) && onDropEffectClipToLane) {
+                      onDropEffectClipToLane(fxType, lane, dropTimeSec)
+                      return
+                    }
                     const trType = e.dataTransfer.getData(TRANSITION_DRAG_TYPE) as TimelineTransitionKind | ''
                     if (trType && isVideo && onDropTransitionToCut && laneClips.length > 0) {
                       const nearest = laneClips.reduce((best, cur) =>
@@ -1466,7 +1621,7 @@ export default function Timeline({
                       return
                     }
                     const mediaId = e.dataTransfer.getData(MEDIA_DRAG_TYPE)
-                    if (mediaId) {
+                    if (mediaId && !isFx) {
                       onDropMediaToLane(mediaId, lane, dropTimeSec)
                     }
                   }}
@@ -1862,6 +2017,70 @@ export default function Timeline({
                               window.addEventListener('pointerup', onUp)
                             }}
                             className="absolute right-0 top-0 h-full w-2 cursor-ew-resize rounded-r-full bg-white/20 opacity-0 group-hover/tr:opacity-100"
+                          />
+                        </div>
+                      )
+                    })}
+                  {(isFx || isVideo) &&
+                    laneFxClips.map((ec) => {
+                      const fxW = Math.max(24, ec.duration * pps - 2)
+                      const isFxSelected = selectedEffectClipId === ec.id
+                      return (
+                        <div
+                          key={ec.id}
+                          data-testid={`effect-clip-block-${ec.id}`}
+                          data-effect-clip-id={ec.id}
+                          onPointerDown={(e) => startEffectClipDrag(e, ec, 'move')}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onSelectEffectClip?.(ec.id)
+                          }}
+                          title={`${ec.name} (${ec.startTime.toFixed(2)}s · ${ec.duration.toFixed(2)}s)`}
+                          style={{
+                            left: ec.startTime * pps + 1,
+                            width: fxW,
+                            height: isFx ? 32 : 24,
+                            top: isFx ? 6 : 3
+                          }}
+                          className={`group/fx absolute z-25 flex cursor-grab items-center justify-between overflow-hidden rounded-xl border px-2 backdrop-blur-md transition active:cursor-grabbing ${
+                            isFxSelected
+                              ? 'border-[var(--accent)] bg-purple-950/90 shadow-[0_0_14px_var(--accent-glow)]'
+                              : ec.enabled
+                                ? 'border-purple-400/55 bg-[#1B1528]/90 hover:border-[var(--accent)]/80'
+                                : 'border-white/15 bg-black/70 opacity-55'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span
+                              className={`shrink-0 rounded px-1 py-0.2 font-mono text-[8px] font-bold ${
+                                ec.enabled
+                                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                  : 'bg-white/15 text-white/45'
+                              }`}
+                            >
+                              fx
+                            </span>
+                            <span
+                              className={`truncate text-[10px] font-semibold ${
+                                ec.enabled ? 'text-white/90' : 'text-white/45 line-through'
+                              }`}
+                            >
+                              {ec.name}
+                            </span>
+                          </div>
+                          <span className="ml-1 shrink-0 font-mono text-[8px] text-white/45">
+                            {ec.duration.toFixed(1)}s
+                          </span>
+                          {/* Sol & Sağ Süre Tutamaçları (Trim) */}
+                          <div
+                            data-testid={`fxclip-trim-left-${ec.id}`}
+                            onPointerDown={(e) => startEffectClipDrag(e, ec, 'trim-left')}
+                            className="absolute inset-y-0 left-0 w-2 cursor-ew-resize bg-[var(--accent)]/0 transition group-hover/fx:bg-[var(--accent)]/35"
+                          />
+                          <div
+                            data-testid={`fxclip-trim-right-${ec.id}`}
+                            onPointerDown={(e) => startEffectClipDrag(e, ec, 'trim-right')}
+                            className="absolute inset-y-0 right-0 w-2 cursor-ew-resize bg-[var(--accent)]/0 transition group-hover/fx:bg-[var(--accent)]/35"
                           />
                         </div>
                       )
