@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   TRANSITION_CATALOG,
   evaluateEffectParamAt,
@@ -14,6 +14,7 @@ import type { KeyframeEasing, TimelineClip } from '../../../../shared/timeline'
 export default function EffectStackPanel({
   width = 304,
   clip,
+  focusedEffectId = null,
   selectedEffectClip,
   selectedTransitionClip,
   time,
@@ -35,6 +36,7 @@ export default function EffectStackPanel({
 }: {
   width?: number
   clip: TimelineClip | null
+  focusedEffectId?: string | null
   selectedEffectClip?: EffectClip | null
   selectedTransitionClip?: TimelineClip | null
   time: number
@@ -59,6 +61,14 @@ export default function EffectStackPanel({
 
   const ordered = sortEffectsByOrder(clip?.effects)
   const localTime = clip ? Math.max(0, Math.min(clip.duration, time - clip.start)) : 0
+
+  useEffect(() => {
+    if (!focusedEffectId) return
+    const el = document.querySelector(`[data-stack-effect-id="${focusedEffectId}"]`)
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+  }, [focusedEffectId])
 
   // Seçili bir Timeline EffectClip bloğu varsa Sağ Panel FX Blok Denetçisine dönüşür
   if (selectedEffectClip) {
@@ -394,10 +404,12 @@ export default function EffectStackPanel({
         ) : (
           ordered.map((ef: EffectInstance, idx: number) => {
             const meta = getEffectCatalogEntry(ef.effectType)
+            const isFocused = focusedEffectId === ef.id
             return (
               <div
                 key={ef.id}
                 data-testid={`stack-effect-${ef.effectType}`}
+                data-stack-effect-id={ef.id}
                 draggable
                 onDragStart={() => setDragIndex(idx)}
                 onDragOver={(e) => {
@@ -419,9 +431,11 @@ export default function EffectStackPanel({
                 className={`rounded-2xl border bg-[var(--bg-surface)] p-3 transition ${
                   dropIndex === idx && dragIndex !== idx
                     ? 'border-[var(--accent)] shadow-[0_0_12px_var(--accent-glow)]'
-                    : ef.enabled
-                      ? 'border-[color:var(--border-subtle)]'
-                      : 'border-white/10 opacity-60'
+                    : isFocused
+                      ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/60 shadow-[0_0_14px_var(--accent-glow)]'
+                      : ef.enabled
+                        ? 'border-[color:var(--border-subtle)]'
+                        : 'border-white/10 opacity-60'
                 }`}
               >
                 <div className="mb-2 flex items-center justify-between gap-2">

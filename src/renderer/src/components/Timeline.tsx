@@ -28,7 +28,13 @@ import FilmstripCanvas from './FilmstripCanvas'
 import ClipRubberbandOverlay from './ClipRubberbandOverlay'
 import { MEDIA_DRAG_TYPE } from './LeftPanel'
 import { EFFECT_DRAG_TYPE, TRANSITION_DRAG_TYPE } from './effects/EffectsLibraryPanel'
-import type { EffectClip, EffectType, TimelineTransitionKind } from '../../../shared/effects'
+import {
+  getEffectCatalogEntry,
+  sortEffectsByOrder,
+  type EffectClip,
+  type EffectType,
+  type TimelineTransitionKind
+} from '../../../shared/effects'
 import WaveformCanvas from './WaveformCanvas'
 import { MAX_ZOOM, STEPS } from './timeline/TimelineConstants'
 import { CaseMarkerPopover } from './timeline/CaseMarkerPopover'
@@ -101,6 +107,8 @@ export default function Timeline({
   onSelectEffectClip,
   onUpdateEffectClip,
   onDropEffectClipToLane,
+  onFocusClipEffect,
+  onToggleClipEffectBypass,
   onDropTransitionToCut,
   selectedTransitionClipId,
   onSelectTransition,
@@ -176,6 +184,8 @@ export default function Timeline({
   onSelectEffectClip?: (id: string | null) => void
   onUpdateEffectClip?: (id: string, patch: Partial<EffectClip>) => void
   onDropEffectClipToLane?: (effectType: EffectType, trackId: LaneId, startTime: number) => void
+  onFocusClipEffect?: (clipId: string, effectId: string) => void
+  onToggleClipEffectBypass?: (clipId: string, effectId: string) => void
   onDropTransitionToCut?: (clipId: string, transitionType: TimelineTransitionKind) => void
   selectedTransitionClipId?: string | null
   onSelectTransition?: (clipId: string | null) => void
@@ -1812,6 +1822,146 @@ export default function Timeline({
                                 mode="opacity"
                                 onUpdateClip={onUpdateClip}
                               />
+                              {/* Klip Üzeri Efekt Rozetleri (Badges) */}
+                              {(c.effects?.length ?? 0) > 0 && (() => {
+                                const orderedFx = sortEffectsByOrder(c.effects)
+                                const hasActiveFx = orderedFx.some((e) => e.enabled)
+                                const compactMode = clipW < 155
+                                const visibleFx = compactMode ? orderedFx.slice(0, 1) : orderedFx.slice(0, 2)
+                                const extraCount = Math.max(0, orderedFx.length - visibleFx.length)
+                                return (
+                                  <div
+                                    data-testid={`clip-effect-badges-${c.id}`}
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="group/fxbadges absolute right-1.5 top-1 z-30 flex items-center gap-1"
+                                  >
+                                    {compactMode ? (
+                                      <button
+                                        type="button"
+                                        data-testid={`clip-fx-badge-compact-${c.id}`}
+                                        onPointerDown={(e) => e.stopPropagation()}
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          onFocusClipEffect?.(c.id, orderedFx[0].id)
+                                        }}
+                                        className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[8px] font-bold shadow backdrop-blur-md transition ${
+                                          hasActiveFx
+                                            ? 'border-[var(--accent)] bg-black/80 text-[var(--accent)]'
+                                            : 'border-white/20 bg-black/75 text-white/45'
+                                        }`}
+                                      >
+                                        <span
+                                          role="button"
+                                          tabIndex={-1}
+                                          onPointerDown={(e) => e.stopPropagation()}
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            onToggleClipEffectBypass?.(c.id, orderedFx[0].id)
+                                          }}
+                                          className={`rounded-full px-1 text-[7.5px] ${
+                                            hasActiveFx
+                                              ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                              : 'bg-white/15 text-white/50'
+                                          }`}
+                                        >
+                                          fx
+                                        </span>
+                                        <span>{orderedFx.length}</span>
+                                      </button>
+                                    ) : (
+                                      <>
+                                        {visibleFx.map((ef) => {
+                                          const meta = getEffectCatalogEntry(ef.effectType)
+                                          return (
+                                            <button
+                                              key={ef.id}
+                                              type="button"
+                                              data-testid={`clip-fx-badge-${ef.id}`}
+                                              onPointerDown={(e) => e.stopPropagation()}
+                                              onClick={(e) => {
+                                                e.stopPropagation()
+                                                onFocusClipEffect?.(c.id, ef.id)
+                                              }}
+                                              className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[8px] font-bold shadow backdrop-blur-md transition ${
+                                                ef.enabled
+                                                  ? 'border-[var(--accent)] bg-black/80 text-[var(--accent)] hover:bg-[var(--accent)]/15'
+                                                  : 'border-white/20 bg-black/75 text-white/45 line-through'
+                                              }`}
+                                            >
+                                              <span
+                                                role="button"
+                                                tabIndex={-1}
+                                                title={ef.enabled ? 'Efekti Bypass Et' : 'Efekti Aktifleştir'}
+                                                onPointerDown={(e) => e.stopPropagation()}
+                                                onClick={(e) => {
+                                                  e.stopPropagation()
+                                                  onToggleClipEffectBypass?.(c.id, ef.id)
+                                                }}
+                                                className={`rounded-full px-1 text-[7.5px] ${
+                                                  ef.enabled
+                                                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                                                    : 'bg-white/15 text-white/50'
+                                                }`}
+                                              >
+                                                fx
+                                              </span>
+                                              <span>{meta.badge}</span>
+                                            </button>
+                                          )
+                                        })}
+                                        {extraCount > 0 && (
+                                          <button
+                                            type="button"
+                                            onPointerDown={(e) => e.stopPropagation()}
+                                            onClick={(e) => {
+                                              e.stopPropagation()
+                                              onFocusClipEffect?.(c.id, orderedFx[0].id)
+                                            }}
+                                            className={`rounded-full border px-1.5 py-0.5 font-mono text-[8px] font-bold backdrop-blur-md ${
+                                              hasActiveFx
+                                                ? 'border-[var(--accent)]/60 bg-black/80 text-[var(--accent)]'
+                                                : 'border-white/20 bg-black/75 text-white/45'
+                                            }`}
+                                          >
+                                            +{extraCount}
+                                          </button>
+                                        )}
+                                      </>
+                                    )}
+
+                                    {/* Glassmorphism Hover Tooltip (Render Sırasıyla Tüm Efektler) */}
+                                    <div className="pointer-events-none absolute right-0 top-full z-50 mt-1 hidden w-48 rounded-xl border border-white/15 bg-[#101217]/95 p-2 shadow-2xl backdrop-blur-md group-hover/fxbadges:block">
+                                      <div className="mb-1 border-b border-white/10 pb-1 font-mono text-[8px] font-bold tracking-wider text-white/50 uppercase">
+                                        Efekt Sırası ({orderedFx.length})
+                                      </div>
+                                      <div className="space-y-1">
+                                        {orderedFx.map((ef, idx) => (
+                                          <div
+                                            key={ef.id}
+                                            className="flex items-center justify-between gap-2 text-[9.5px]"
+                                          >
+                                            <span
+                                              className={`truncate ${
+                                                ef.enabled ? 'text-white/90' : 'text-white/40 line-through'
+                                              }`}
+                                            >
+                                              {idx + 1}. {ef.name}
+                                            </span>
+                                            <span
+                                              className={`shrink-0 font-mono text-[8px] ${
+                                                ef.enabled ? 'text-[var(--accent)]' : 'text-white/35'
+                                              }`}
+                                            >
+                                              {ef.enabled ? 'AKTİF' : 'BYPASS'}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </div>
+                                )
+                              })()}
                             </div>
 
                             {/* 3. Katman: Alt Ses Dalga Formu Şeridi + Referans Çizgisi */}

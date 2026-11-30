@@ -152,6 +152,7 @@ export default function App() {
   const [effectClips, setEffectClips] = useState<EffectClip[]>([])
   const [selectedEffectClipId, setSelectedEffectClipId] = useState<string | null>(null)
   const [selectedTransitionClipId, setSelectedTransitionClipId] = useState<string | null>(null)
+  const [focusedEffectId, setFocusedEffectId] = useState<string | null>(null)
   const selectedClipId = selectedClipIds[0] ?? null
 
   const setSelectedClipId = useCallback((id: string | null) => {
@@ -1124,13 +1125,13 @@ export default function App() {
   )
 
   const toggleClipEffectBypass = useCallback(
-    (effectId: string) => {
-      const target = targetGradeClip ?? targetEditClip
-      if (!target) return
+    (effectId: string, explicitClipId?: string) => {
+      const targetId = explicitClipId ?? (targetGradeClip ?? targetEditClip)?.id
+      if (!targetId) return
       recordHistory('Efekt Bypass')
       setClips((cs) =>
         cs.map((c) =>
-          c.id === target.id
+          c.id === targetId
             ? {
                 ...c,
                 effects: (c.effects ?? []).map((e) =>
@@ -3044,7 +3045,11 @@ export default function App() {
                     width={leftWidth}
                     hasTargetClip
                     onAddEffect={(effectType) => {
-                      addEffectClipAt(effectType, 'FX1', player.time)
+                      if (selectedClipId && targetGradeClip && targetGradeClip.id === selectedClipId) {
+                        addEffectToClip(targetGradeClip.id, effectType)
+                      } else {
+                        addEffectClipAt(effectType, 'FX1', player.time)
+                      }
                     }}
                     onAddTransition={(trType) => {
                       if (targetGradeClip) applyTransitionToClip(targetGradeClip.id, trType)
@@ -3144,6 +3149,7 @@ export default function App() {
               <EffectStackPanel
                 width={rightWidth}
                 clip={targetGradeClip}
+                focusedEffectId={focusedEffectId}
                 selectedEffectClip={
                   selectedEffectClipId
                     ? effectClips.find((ec) => ec.id === selectedEffectClipId) ?? null
@@ -3285,6 +3291,16 @@ export default function App() {
             }}
             onUpdateEffectClip={updateEffectClip}
             onDropEffectClipToLane={addEffectClipAt}
+            onFocusClipEffect={(clipId, effectId) => {
+              setSelectedClipId(clipId)
+              setSelectedEffectClipId(null)
+              setSelectedTransitionClipId(null)
+              setFocusedEffectId(effectId)
+              setTab('EFFECTS')
+            }}
+            onToggleClipEffectBypass={(clipId, effectId) => {
+              toggleClipEffectBypass(effectId, clipId)
+            }}
             onDropTransitionToCut={applyTransitionToClip}
             selectedTransitionClipId={selectedTransitionClipId}
             onSelectTransition={(id) => {
