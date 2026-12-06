@@ -4,6 +4,28 @@ NoirCut Studio projesindeki tüm önemli değişiklikler bu dosyada belgelenir.
 
 ---
 
+## [v1.0.7] — 2026-12-06
+
+### Yeni Özellikler
+- **`EFFECTS` Çalışma Alanı & WebGL2 + FFmpeg Efekt Motoru:**
+  - `EDIT | EFFECTS | COLOR | AUDIO | SUBTITLES | EXPORT` üst navigasyon düzeni, 5 kategorili WebGL2 FBO shader paketi (*Glitch & Distortion*, *Blur & Focus*, *Light Effects*, *Film & Texture*, *Stylize & Motion*), `Effect Stack` sürükle-bırak sıralama, `fx` bypass anahtarı, keyframe animasyonu ve FFmpeg export eşliği.
+  - Timeline Geçiş (Transition) sistemi: `Cross Dissolve`, `Whip Pan`, `Zoom Transition`, `Glitch Transition`, `Film Burn` vb.
+- **Timeline `FX1` Kanalı, `EffectClip` Blokları & Klip Üzeri Rozetler:**
+  - `+FX` butonu ile bağımsız sürüklenebilir/kırpılabilir `EffectClip` blokları ve doğrudan klibe uygulanan efektler için zoom uyumlu klip rozetleri (`fx Glow`, `fx 3`, hover tooltip, tıklayarak Inspector odaklama).
+- **Bağlı Kliplerde `Grubu Çöz` / `Grupla` (`Ctrl+Shift+G`):**
+  - "Sesi Ayır" ile ayrılan video/ses çiftlerini `groupId` ile bağlama ve çözme, bağımsız kanal taşıma ve J-Cut / L-Cut senkron farkı rozeti (`+0.4s`).
+- **Çevrimdışı Otomatik Altyazı (`whisper.cpp` ASR):**
+  - Python gerektirmeyen `whisper-cli` sidecar mimarisi, `userData/models` üzerinden isteğe bağlı `ggml-base` / `ggml-small` / `ggml-large-v3-turbo-q5_0` model indirme, timeline ses mixdown (`16 kHz mono PCM WAV`), kelime zaman damgalı altyazı üretimi ve `NOTICE` lisans bildirimi.
+
+---
+
+## [v1.0.6] — 2026-11-26
+
+### Kararlılık, Paketleme ve Otomatik Güncelleyici
+- Electron otomatik güncelleyici (`autoUpdater`) durum makinesi, Chromium sandbox bayrakları (`deb`/`rpm`/`AppImage`), donanım kodlayıcı çözünürlüğü (`NVENC` / `VAAPI` / CPU) ve `v1.0.6` çapraz platform paketleme iyileştirmeleri.
+
+---
+
 ## [v1.0.5] — 2026-11-22
 
 ### Yeni Özellikler
