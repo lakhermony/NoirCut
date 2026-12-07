@@ -15,11 +15,13 @@ export default function EffectsLibraryPanel({
   width = 276,
   hasTargetClip,
   onAddEffect,
+  onAddEffectBlock,
   onAddTransition
 }: {
   width?: number
   hasTargetClip: boolean
   onAddEffect: (effectType: EffectType) => void
+  onAddEffectBlock?: (effectType: EffectType) => void
   onAddTransition: (transitionType: TimelineTransitionKind) => void
 }) {
   const [collapsed, setCollapsed] = useState(false)
@@ -183,12 +185,11 @@ export default function EffectsLibraryPanel({
                     <button
                       type="button"
                       data-testid={`effect-add-${ef.type}`}
-                      disabled={!hasTargetClip}
                       onClick={(e) => {
                         e.stopPropagation()
-                        onAddEffect(ef.type)
+                        ;(onAddEffectBlock ?? onAddEffect)(ef.type)
                       }}
-                      title={hasTargetClip ? 'Seçili klibe ekle' : 'Önce timeline üzerinde bir klip seçin'}
+                      title="Timeline (FX1) üzerinde playhead konumuna efekt bloğu ekle"
                       className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[var(--accent)]/50 bg-[var(--accent)]/15 text-xs font-bold leading-none text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] disabled:opacity-30"
                     >
                       +

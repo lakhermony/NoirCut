@@ -1307,7 +1307,7 @@ export default function App() {
       const atTime =
         typeof startTime === 'number' && Number.isFinite(startTime)
           ? Math.max(0, startTime)
-          : Math.max(0, player.time)
+          : Math.max(0, player.timeRef.current ?? player.time)
       const ec = createEffectClip(
         effectType,
         `fxc_${nextId.current++}`,
@@ -3076,8 +3076,11 @@ export default function App() {
                       if (selectedClipId && targetGradeClip && targetGradeClip.id === selectedClipId) {
                         addEffectToClip(targetGradeClip.id, effectType)
                       } else {
-                        addEffectClipAt(effectType, 'FX1', player.time)
+                        addEffectClipAt(effectType, 'FX1', player.timeRef.current)
                       }
+                    }}
+                    onAddEffectBlock={(effectType) => {
+                      addEffectClipAt(effectType, 'FX1', player.timeRef.current)
                     }}
                     onAddTransition={(trType) => {
                       if (targetGradeClip) applyTransitionToClip(targetGradeClip.id, trType)
