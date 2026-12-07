@@ -1653,6 +1653,7 @@ export class WebGLColorEngine {
       }
     } else if (this.hadActiveEffects) {
       this.hadActiveEffects = false
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.useProgram(this.fxProg)
       gl.uniform1i(this.fxLoc['u_fxType'], 0)
       gl.uniform1f(this.fxLoc['u_p0'], 0)

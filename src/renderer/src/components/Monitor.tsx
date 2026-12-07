@@ -502,7 +502,7 @@ export default function Monitor({
         effectClips: ecs,
         lanes: lns
       } = latestRef.current
-      const curT = overrideTime ?? liveTimeRef.current
+      const curT = overrideTime ?? timeRef?.current ?? liveTimeRef.current
       const clipActiveAtTime = Boolean(
         ac &&
           Number.isFinite(ac.start) &&
@@ -599,7 +599,7 @@ export default function Monitor({
         setWebglDrawn(false)
       }
     },
-    [isAudioMedia, isImageMedia, videoRef]
+    [isAudioMedia, isImageMedia, timeRef, videoRef]
   )
   renderFrameRef.current = renderFrame
 
@@ -1302,6 +1302,7 @@ export default function Monitor({
             className="pointer-events-none absolute inset-0"
             style={{
               ...clipTransformStyle,
+              zIndex: 10,
               clipPath: split ? `inset(0 0 0 ${wipe}%)` : 'none',
               display: isVisualMedia && !useWebGLPipeline ? 'none' : undefined
             }}
