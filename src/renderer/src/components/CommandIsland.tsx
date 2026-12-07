@@ -4,7 +4,7 @@ import { EXPORT_RESOLUTION_DIM, type ExportSettings } from '../../../shared/time
 import type { MediaItem } from '../../../shared/types'
 import { THEME_OPTIONS, type Tab, type ThemeId } from '../types'
 
-const MAIN_TABS: Array<{ id: Tab; label: string }> = [
+export const MAIN_TABS: Array<{ id: Tab; label: string }> = [
   { id: 'CUT', label: 'EDIT' },
   { id: 'EFFECTS', label: 'EFFECTS' },
   { id: 'GRADE', label: 'COLOR' },

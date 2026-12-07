@@ -60,7 +60,7 @@ import type {
   SilenceRegion
 } from '../../shared/types'
 import AudioWorkspace from './components/AudioWorkspace'
-import CommandIsland from './components/CommandIsland'
+import CommandIsland, { MAIN_TABS } from './components/CommandIsland'
 import AboutModal from './components/AboutModal'
 import ExportModal from './components/ExportModal'
 import ExportWorkspace, { type ExportQueueJob } from './components/ExportWorkspace'
@@ -2767,12 +2767,34 @@ export default function App() {
         }
       }
     }
+    const isTextEditingTarget = (t: EventTarget | null) => {
+      const el = t as HTMLElement | null
+      if (!el) return false
+      return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
+    }
+    const onTabSwitchKeyDown = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey || e.shiftKey) return
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+      if (isTextEditingTarget(e.target) || e.repeat) return
+      e.preventDefault()
+      e.stopPropagation()
+      const delta = e.key === 'ArrowRight' ? 1 : -1
+      setTab((cur) => {
+        const idx = MAIN_TABS.findIndex((t) => t.id === cur)
+        if (idx === -1) {
+          return delta > 0 ? MAIN_TABS[0].id : MAIN_TABS[MAIN_TABS.length - 1].id
+        }
+        return MAIN_TABS[(idx + delta + MAIN_TABS.length) % MAIN_TABS.length].id
+      })
+    }
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space' && !isTyping(e.target)) e.preventDefault()
     }
+    window.addEventListener('keydown', onTabSwitchKeyDown, { capture: true })
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
     return () => {
+      window.removeEventListener('keydown', onTabSwitchKeyDown, { capture: true })
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
     }
