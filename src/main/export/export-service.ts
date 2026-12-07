@@ -588,7 +588,7 @@ export async function exportTimeline(
         )
       } else if (c.transitionType === 'whip-pan') {
         vChain.push(
-          `gblur=sigma='if(lt(t,${trS}),14*(1-t/${trS}),if(gt(t,${foS}),14*((t-${foS})/${trS}),0))':sigmaV=0.5`,
+          `gblur=sigma=12:sigmaV=0.5:enable='lt(t,${trS})+gt(t,${foS})'`,
           `fade=t=in:st=0:d=${trS}:color=black`
         )
       } else if (c.transitionType === 'glitch-transition') {
