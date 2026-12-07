@@ -1081,6 +1081,7 @@ export class WebGLColorEngine {
   private uploadedLutKey = ''
   private uploadedCurveKey = ''
   private hasUploadedFrame = false
+  private hadActiveEffects = false
   private texW = 0
   private texH = 0
   private lastSourceEl: HTMLVideoElement | HTMLImageElement | null = null
@@ -1485,6 +1486,7 @@ export class WebGLColorEngine {
     // Pass 0: Sıralı EFFECTS Yığını (Transform -> Effects -> Color Grading)
     let sourceTex: WebGLTexture = this.videoTex
     if (effects.length > 0) {
+      this.hadActiveEffects = true
       this.ensurePostFbos(canvas.width, canvas.height)
       gl.useProgram(this.fxProg)
       gl.uniform2f(this.fxLoc['u_texel'], 1 / canvas.width, 1 / canvas.height)
@@ -1649,6 +1651,15 @@ export class WebGLColorEngine {
         gl.drawArrays(gl.TRIANGLES, 0, 6)
         if (targetTex) sourceTex = targetTex
       }
+    } else if (this.hadActiveEffects) {
+      this.hadActiveEffects = false
+      gl.useProgram(this.fxProg)
+      gl.uniform1i(this.fxLoc['u_fxType'], 0)
+      gl.uniform1f(this.fxLoc['u_p0'], 0)
+      gl.uniform1f(this.fxLoc['u_p1'], 0)
+      gl.uniform1f(this.fxLoc['u_p2'], 0)
+      gl.uniform1f(this.fxLoc['u_p3'], 0)
+      gl.uniform1f(this.fxLoc['u_time'], 0)
     }
 
     gl.useProgram(this.program)

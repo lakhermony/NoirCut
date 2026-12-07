@@ -254,10 +254,14 @@ export default function Monitor({
   )
   // EDIT sekmesinde aktif bir renk/LUT ayarı yokken doğrudan donanım hızlandırmalı HTML5 video katmanını kullan (sıfır WebGL2 doku kopyası)
   const useWebGLPipeline = isVisualMedia && (forceWebGL || hasActiveGradeOrFx)
+  const liveTimeRef = useRef(time)
+  useEffect(() => {
+    liveTimeRef.current = time
+  }, [time])
+
   const latestRef = useRef({
     grade,
     activeLut,
-    time,
     falseColor,
     effCompareMode,
     effWipe,
@@ -274,7 +278,6 @@ export default function Monitor({
   latestRef.current = {
     grade,
     activeLut,
-    time,
     falseColor,
     effCompareMode,
     effWipe,
@@ -295,12 +298,20 @@ export default function Monitor({
     [activeClip, time]
   )
 
-  // Oynatma sırasında React re-render tetiklemeden Timecode, İlerleme Çubuğu ve Keyframe/Transition stillerini doğrudan DOM ref üzerinden güncelle
+  const renderFrameRef = useRef<(forceUpload?: boolean, overrideTime?: number) => void>(() => {})
+
+  // Oynatma sırasında React re-render tetiklemeden Timecode, İlerleme Çubuğu, Keyframe/Transition ve WebGL2 Efektlerini tek birleşik renderFrame hattı üzerinden güncelle
   useEffect(() => {
     if (!subscribeTime) return
     return subscribeTime((t) => {
-      const { fps: curFps, duration: curDur, activeClip: curClip, overlayLayers: curOverlays } =
-        latestRef.current
+      liveTimeRef.current = t
+      const {
+        fps: curFps,
+        duration: curDur,
+        activeClip: curClip,
+        overlayLayers: curOverlays,
+        useWebGLPipeline: curWebgl
+      } = latestRef.current
       const tc = fmt(t, curFps)
       if (topTimecodeRef.current && topTimecodeRef.current.textContent !== tc) {
         topTimecodeRef.current.textContent = tc
@@ -333,6 +344,9 @@ export default function Monitor({
           el.style.transform = String(ost.transform ?? '')
           el.style.opacity = String(ost.opacity ?? 1)
         }
+      }
+      if (curWebgl) {
+        renderFrameRef.current(false, t)
       }
     })
   }, [subscribeTime])
@@ -471,7 +485,7 @@ export default function Monitor({
     : undefined
 
   const renderFrame = useCallback(
-    (forceUpload = false) => {
+    (forceUpload = false, overrideTime?: number) => {
       if (!latestRef.current.useWebGLPipeline) return
       const engine = engineRef.current
       const srcEl = isImageMedia ? imgRef.current : videoRef.current
@@ -486,12 +500,20 @@ export default function Monitor({
         playbackQuality: pq,
         activeClip: ac,
         effectClips: ecs,
-        lanes: lns,
-        time: curT
+        lanes: lns
       } = latestRef.current
-      const clipLocalTime = ac ? Math.max(0, curT - ac.start) : 0
+      const curT = overrideTime ?? liveTimeRef.current
+      const clipActiveAtTime = Boolean(
+        ac &&
+          Number.isFinite(ac.start) &&
+          Number.isFinite(ac.duration) &&
+          ac.duration > 0 &&
+          curT >= ac.start &&
+          curT < ac.start + ac.duration
+      )
+      const clipLocalTime = ac && clipActiveAtTime ? Math.max(0, curT - ac.start) : 0
       const resolvedEffects = [
-        ...(ac
+        ...(ac && clipActiveAtTime
           ? resolveActiveClipEffectsAt(
               ac.effects,
               clipLocalTime,
@@ -500,7 +522,7 @@ export default function Monitor({
           : []),
         ...resolveActiveEffectClipsAt(ecs, lns, curT)
       ]
-      if (ac?.transitionType && ac.transitionType !== 'none') {
+      if (ac && clipActiveAtTime && ac.transitionType && ac.transitionType !== 'none') {
         const trDur = Math.max(0.1, ac.transitionDuration ?? 0.5)
         if (clipLocalTime <= trDur) {
           const rawU = Math.max(0, Math.min(1, clipLocalTime / trDur))
@@ -579,6 +601,7 @@ export default function Monitor({
     },
     [isAudioMedia, isImageMedia, videoRef]
   )
+  renderFrameRef.current = renderFrame
 
   // WebGL2 motorunu başlat (klip geçişlerinde motoru ve çizilmiş kareyi sıfırlama; siyah flaşı önler)
   useEffect(() => {

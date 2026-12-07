@@ -4,6 +4,15 @@ NoirCut Studio projesindeki tüm önemli değişiklikler bu dosyada belgelenir.
 
 ---
 
+## [v1.0.8] — 2026-12-07
+
+### Düzeltmeler
+- **WebGL2 Önizleme & Timeline Efekt Senkronizasyonu (`Monitor.tsx`, `webgl-grade.ts`, `effects.ts`):**
+  - Oynatma (`subscribeTime`) ile duraklatma/imleç sürükleme (`seek`/`pause`) işlemlerinin tek birleşik `renderFrame(forceUpload, overrideTime)` hattını kullanması sağlandı; playback sırasındaki stale `time` okuması giderildi.
+  - Efektlerin `[startTime, startTime + duration)` zaman sınırı dışına taşması engellendi; aktif efekt kalmadığında WebGL2 `fxProg` uniformları nötr `0` değerine sıfırlanıp ham video karesi temiz çizildi.
+
+---
+
 ## [v1.0.7] — 2026-12-06
 
 ### Yeni Özellikler

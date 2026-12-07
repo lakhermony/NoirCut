@@ -665,7 +665,11 @@ export function resolveActiveEffectClipsAt(
       if (!ec.enabled) return false
       const laneSt = lanes?.[ec.trackId]
       if (laneSt?.hidden || laneSt?.muted) return false
-      return globalTime >= ec.startTime && globalTime < ec.startTime + ec.duration
+      if (!Number.isFinite(ec.startTime) || !Number.isFinite(ec.duration) || ec.duration <= 0) {
+        return false
+      }
+      const endTime = ec.startTime + ec.duration
+      return globalTime >= ec.startTime && globalTime < endTime
     })
     .slice()
     .sort((a, b) => fxTrackSortRank(a.trackId) - fxTrackSortRank(b.trackId))
