@@ -38,6 +38,7 @@ export interface TimelineToolbarProps {
   onDetectScenes?: () => void
   onDetectTransients?: () => void
   onBeatSyncSplit?: () => void
+  onClearTransients?: () => void
   audioTransientCount?: number
   detectedBpm?: number | null
   analyzingMarkers?: boolean
@@ -89,6 +90,7 @@ export function TimelineToolbar({
   onDetectScenes,
   onDetectTransients,
   onBeatSyncSplit,
+  onClearTransients,
   audioTransientCount = 0,
   detectedBpm = null,
   analyzingMarkers = false,
@@ -380,7 +382,7 @@ export function TimelineToolbar({
               onClick={onDetectScenes}
               disabled={!selectedClip || analyzingMarkers}
               title="Seçili Video Klibinde FFmpeg ile Sahne Kesimi Algıla"
-              className="rounded-full px-2 py-0.5 font-mono text-[9px] font-semibold text-amber-300/85 transition hover:bg-amber-500/15 hover:text-amber-200 disabled:opacity-30"
+              className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[9px] font-semibold text-amber-300/85 transition hover:bg-amber-500/15 hover:text-amber-200 disabled:opacity-30"
             >
               {analyzingMarkers ? '...' : 'Sahne Kesimi'}
             </button>
@@ -392,22 +394,35 @@ export function TimelineToolbar({
               onClick={onDetectTransients}
               disabled={!selectedClip || analyzingMarkers}
               title="Seçili Klipte Ses Transient / Ritim Vuruşu Algıla"
-              className="rounded-full px-2 py-0.5 font-mono text-[9px] font-semibold text-cyan-300/85 transition hover:bg-cyan-500/15 hover:text-cyan-200 disabled:opacity-30"
+              className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[9px] font-semibold text-cyan-300/85 transition hover:bg-cyan-500/15 hover:text-cyan-200 disabled:opacity-30"
             >
               Ses Transient
             </button>
           )}
           {onBeatSyncSplit && audioTransientCount > 0 && (
-            <button
-              type="button"
-              data-testid="beat-sync-split-btn"
-              onClick={onBeatSyncSplit}
-              disabled={clipsCount === 0}
-              title={`Algılanan ${audioTransientCount} ritim işaretçisinden seçili klibi veya V1'i böl${detectedBpm ? ` (${detectedBpm} BPM)` : ''}`}
-              className="rounded-full border border-cyan-400/35 bg-cyan-500/15 px-2 py-0.5 font-mono text-[9px] font-semibold text-cyan-200 transition hover:bg-cyan-400/25 disabled:opacity-30"
-            >
-              Beat Kes{detectedBpm ? ` · ${detectedBpm} BPM` : ''}
-            </button>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                data-testid="beat-sync-split-btn"
+                onClick={onBeatSyncSplit}
+                disabled={clipsCount === 0}
+                title={`Algılanan ${audioTransientCount} ritim işaretçisinden seçili klibi veya V1'i böl${detectedBpm ? ` (${detectedBpm} BPM)` : ''}`}
+                className="shrink-0 whitespace-nowrap rounded-full border border-cyan-400/35 bg-cyan-500/15 px-2.5 py-0.5 font-mono text-[9px] font-semibold text-cyan-200 transition hover:bg-cyan-400/25 disabled:opacity-30"
+              >
+                Beat Kes{detectedBpm ? ` · ${detectedBpm} BPM` : ''}
+              </button>
+              {onClearTransients && (
+                <button
+                  type="button"
+                  data-testid="clear-transients-btn"
+                  onClick={onClearTransients}
+                  title="Ritim işaretçilerini temizle"
+                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] text-cyan-300/70 transition hover:bg-rose-500/20 hover:text-rose-300"
+                >
+                  ×
+                </button>
+              )}
+            </div>
           )}
           {markersCount > 0 && onStepMarker && (
             <button

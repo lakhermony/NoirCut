@@ -219,8 +219,8 @@ export async function detectAudioTransients(
       }
 
       const timestamps: number[] = []
-      const mult = 3.2 - sens * 1.8 // hassasiyet yükseldikçe çarpan düşer
-      const floor = globalMax * (0.12 - sens * 0.06)
+      const mult = 3.4 - sens * 1.6 // hassasiyet yükseldikçe çarpan düşer
+      const floor = globalMax * (0.24 - sens * 0.12)
       for (let f = 2; f < frameCount - 1; f++) {
         let localAvg = 0
         const lo = Math.max(1, f - 12)
@@ -234,7 +234,7 @@ export async function detectAudioTransients(
           flux[f] >= flux[f + 1]
         ) {
           const t = Number(((f * win) / sampleRate).toFixed(3))
-          if (timestamps.length === 0 || t - timestamps[timestamps.length - 1] >= 0.22) {
+          if (timestamps.length === 0 || t - timestamps[timestamps.length - 1] >= 0.3) {
             timestamps.push(t)
           }
         }

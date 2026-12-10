@@ -71,6 +71,7 @@ export default function Timeline({
   onDetectScenes,
   onDetectTransients,
   onBeatSyncSplit,
+  onClearTransients,
   audioTransientCount = 0,
   detectedBpm = null,
   analyzingMarkers = false,
@@ -151,6 +152,7 @@ export default function Timeline({
   onDetectScenes?: () => void
   onDetectTransients?: () => void
   onBeatSyncSplit?: () => void
+  onClearTransients?: () => void
   audioTransientCount?: number
   detectedBpm?: number | null
   analyzingMarkers?: boolean
@@ -1209,6 +1211,7 @@ export default function Timeline({
         onDetectScenes={onDetectScenes}
         onDetectTransients={onDetectTransients}
         onBeatSyncSplit={onBeatSyncSplit}
+        onClearTransients={onClearTransients}
         audioTransientCount={audioTransientCount}
         detectedBpm={detectedBpm}
         analyzingMarkers={analyzingMarkers}
@@ -1497,63 +1500,106 @@ export default function Timeline({
               )}
 
               {/* Cetvel Üzeri Sahne İşaretçileri (Case Markers + Scene Cut + Audio Transient) */}
-              {markers.map((m) => {
-                const meta = CASE_MARKER_COLOR_META[m.color] ?? CASE_MARKER_COLOR_META.amber
-                const isSelected = m.id === activeMarkerId
-                const kindBadge =
-                  m.kind === 'scene-cut' ? 'SC' : m.kind === 'audio-transient' ? 'TR' : null
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    data-testid={`case-marker-${m.id}`}
-                    data-marker-kind={m.kind ?? 'manual'}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      onSelectMarker?.(isSelected ? null : m.id)
-                      onSeek(m.time)
-                    }}
-                    style={{ left: m.time * pps }}
-                    title={`${m.title}${m.note ? ` — ${m.note}` : ''} (${fmt(m.time, fps)})`}
-                    className={`absolute top-1 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[8px] font-bold transition-all ${
-                      isSelected
-                        ? 'scale-110 border-white text-white shadow-lg'
-                        : 'border-white/30 text-white/95 hover:scale-105 hover:border-white'
-                    }`}
-                  >
-                    <span
-                      className="h-2 w-2 rotate-45 rounded-[1.5px]"
-                      style={{
-                        backgroundColor: meta.hex,
-                        boxShadow: `0 0 8px ${meta.glow}`
+              {(() => {
+                let lastTransientPx = -999
+                return markers.map((m) => {
+                  const meta = CASE_MARKER_COLOR_META[m.color] ?? CASE_MARKER_COLOR_META.amber
+                  const isSelected = m.id === activeMarkerId
+                  const xPx = m.time * pps
+                  if (m.kind === 'audio-transient') {
+                    if (!isSelected && xPx - lastTransientPx < 8) return null
+                    lastTransientPx = xPx
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        data-testid={`case-marker-${m.id}`}
+                        data-marker-kind="audio-transient"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onSelectMarker?.(isSelected ? null : m.id)
+                          onSeek(m.time)
+                        }}
+                        style={{ left: xPx }}
+                        title={`${m.title} (${fmt(m.time, fps)})`}
+                        className={`absolute top-1.5 z-30 flex -translate-x-1/2 items-center justify-center rounded-full p-0.5 transition-transform ${
+                          isSelected ? 'scale-125 ring-1 ring-white' : 'hover:scale-125'
+                        }`}
+                      >
+                        <span
+                          className="h-2 w-2 rotate-45 rounded-[1.5px]"
+                          style={{
+                            backgroundColor: meta.hex,
+                            boxShadow: `0 0 6px ${meta.glow}`
+                          }}
+                        />
+                      </button>
+                    )
+                  }
+                  const kindBadge = m.kind === 'scene-cut' ? 'SC' : null
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      data-testid={`case-marker-${m.id}`}
+                      data-marker-kind={m.kind ?? 'manual'}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onSelectMarker?.(isSelected ? null : m.id)
+                        onSeek(m.time)
                       }}
-                    />
-                    {kindBadge && (
-                      <span className="text-[7px] opacity-80">{kindBadge}</span>
-                    )}
-                    <span className="max-w-[72px] truncate">{m.title}</span>
-                  </button>
-                )
-              })}
+                      style={{ left: xPx }}
+                      title={`${m.title}${m.note ? ` — ${m.note}` : ''} (${fmt(m.time, fps)})`}
+                      className={`absolute top-1 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[8px] font-bold transition-all ${
+                        isSelected
+                          ? 'scale-110 border-white text-white shadow-lg'
+                          : 'border-white/30 text-white/95 hover:scale-105 hover:border-white'
+                      }`}
+                    >
+                      <span
+                        className="h-2 w-2 rotate-45 rounded-[1.5px]"
+                        style={{
+                          backgroundColor: meta.hex,
+                          boxShadow: `0 0 8px ${meta.glow}`
+                        }}
+                      />
+                      {kindBadge && (
+                        <span className="text-[7px] opacity-80">{kindBadge}</span>
+                      )}
+                      <span className="max-w-[72px] truncate">{m.title}</span>
+                    </button>
+                  )
+                })
+              })()}
             </div>
 
             {/* Sahne İşaretçileri Dikey Kılavuz Çizgileri */}
-            {markers.map((m) => {
-              const meta = CASE_MARKER_COLOR_META[m.color] ?? CASE_MARKER_COLOR_META.amber
-              const isSelected = m.id === activeMarkerId
-              return (
-                <div
-                  key={`line-${m.id}`}
-                  style={{
-                    left: m.time * pps,
-                    borderColor: meta.hex,
-                    opacity: isSelected ? 0.85 : 0.4
-                  }}
-                  className="pointer-events-none absolute bottom-0 top-6 z-20 border-l border-dashed"
-                />
-              )
-            })}
+            {(() => {
+              let lastTransientLinePx = -999
+              return markers.map((m) => {
+                const meta = CASE_MARKER_COLOR_META[m.color] ?? CASE_MARKER_COLOR_META.amber
+                const isSelected = m.id === activeMarkerId
+                const xPx = m.time * pps
+                const isTr = m.kind === 'audio-transient'
+                if (isTr && !isSelected) {
+                  if (xPx - lastTransientLinePx < 10) return null
+                  lastTransientLinePx = xPx
+                }
+                return (
+                  <div
+                    key={`line-${m.id}`}
+                    style={{
+                      left: xPx,
+                      borderColor: meta.hex,
+                      opacity: isSelected ? 0.85 : isTr ? 0.16 : 0.4
+                    }}
+                    className="pointer-events-none absolute bottom-0 top-6 z-20 border-l border-dashed"
+                  />
+                )
+              })
+            })()}
 
             {/* In - Out Aralığı Gölgelendirme Katmanı */}
             {(inPoint !== null || outPoint !== null) && total > 0 && (

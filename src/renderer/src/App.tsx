@@ -1836,7 +1836,7 @@ export default function App() {
           color: kind === 'scene-cut' ? 'amber' : 'cyan',
           kind
         }))
-        setMarkers((ms) => [...ms, ...added].sort((a, b) => a.time - b.time))
+        setMarkers((ms) => [...ms.filter((m) => m.kind !== kind), ...added].sort((a, b) => a.time - b.time))
         const bpmEst = kind === 'audio-transient' ? estimateBpmFromTimestamps(mapped) : null
         showToast(
           `${added.length} ${kind === 'scene-cut' ? 'sahne kesimi' : 'ses transient'} işaretçisi eklendi${
@@ -1863,6 +1863,12 @@ export default function App() {
     () => estimateBpmFromTimestamps(audioTransientTimes)?.bpm ?? null,
     [audioTransientTimes]
   )
+
+  const handleClearTransients = useCallback(() => {
+    recordHistory('Ritim İşaretçilerini Temizle')
+    setMarkers((ms) => ms.filter((m) => m.kind !== 'audio-transient'))
+    showToast('Ses transient işaretçileri temizlendi')
+  }, [recordHistory, showToast])
 
   const handleBeatSyncSplit = useCallback(() => {
     if (audioTransientTimes.length === 0) {
@@ -3484,6 +3490,7 @@ export default function App() {
             onDetectScenes={() => void handleDetectMarkers('scene-cut')}
             onDetectTransients={() => void handleDetectMarkers('audio-transient')}
             onBeatSyncSplit={handleBeatSyncSplit}
+            onClearTransients={handleClearTransients}
             audioTransientCount={audioTransientTimes.length}
             detectedBpm={detectedBpm}
             analyzingMarkers={analyzingMarkers}
