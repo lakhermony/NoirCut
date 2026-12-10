@@ -95,6 +95,132 @@ export interface LightEffectsConfig {
   mist: MistEffectConfig
 }
 
+/** Anamorfik çizgi (streak) renk ön ayarı veya özel hex renk. */
+export type AnamorphicTint = 'cyan' | 'amber' | 'neutral' | (string & {})
+
+/**
+ * NoirFilm Optik Modülleri: Bleach Bypass, Anamorphic Horizontal Streak ve Vintage Lens Edge Softness.
+ * Tüm yoğunluklar 0..1 aralığındadır; 0 olan modülün WebGL2 pası / FFmpeg filtresi atlanır.
+ */
+export interface NoirOpticsConfig {
+  /** 0..1 Gümüş tutma (Bleach Bypass) miktarı */
+  bleachBypass: number
+  /** 0..1 Gümüş katmanı kontrastı */
+  bleachContrast: number
+  /** 0..1 Anamorfik yatay çizgi yoğunluğu */
+  anamorphicIntensity: number
+  /** 0.5..1 Parlak alan eşiği */
+  anamorphicThreshold: number
+  /** 0..1 Çizgi uzunluğu */
+  anamorphicLength: number
+  /** 'cyan' | 'amber' | 'neutral' veya hex renk */
+  anamorphicTint: AnamorphicTint
+  /** 0..1 Vintage lens kenar yumuşaklığı */
+  lensEdgeSoftness: number
+  /** 0.3..0.85 Keskin kalan merkez yarıçapı (köşe = 1.0) */
+  lensSharpRadius: number
+}
+
+export const defaultNoirOptics = (): NoirOpticsConfig => ({
+  bleachBypass: 0,
+  bleachContrast: 0.5,
+  anamorphicIntensity: 0,
+  anamorphicThreshold: 0.82,
+  anamorphicLength: 0.55,
+  anamorphicTint: '#4DA6FF',
+  lensEdgeSoftness: 0,
+  lensSharpRadius: 0.55
+})
+
+const clampNum = (v: unknown, lo: number, hi: number, fallback: number): number => {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback
+  return n < lo ? lo : n > hi ? hi : n
+}
+
+const ANAMORPHIC_TINT_PRESETS: Record<string, string> = {
+  cyan: '#3FB8FF',
+  amber: '#FFB347',
+  neutral: '#FFFFFF'
+}
+
+/** Önayar anahtar sözcüğünü veya hex rengi 0..1 RGB'ye çevirir. */
+export function resolveAnamorphicTint(tint: AnamorphicTint | undefined): [number, number, number] {
+  const key = (tint ?? '').toString().trim().toLowerCase()
+  return hexToRgb01(ANAMORPHIC_TINT_PRESETS[key] ?? (key || '#4DA6FF'))
+}
+
+/** Eski projelerde/presetlerde alan tanımsız olabilir: eksik alanları varsayılanla doldurur ve aralıklara sıkıştırır. */
+export function normalizeNoirOptics(o?: Partial<NoirOpticsConfig> | null): NoirOpticsConfig {
+  const d = defaultNoirOptics()
+  const src = o ?? {}
+  return {
+    bleachBypass: clampNum(src.bleachBypass, 0, 1, d.bleachBypass),
+    bleachContrast: clampNum(src.bleachContrast, 0, 1, d.bleachContrast),
+    anamorphicIntensity: clampNum(src.anamorphicIntensity, 0, 1, d.anamorphicIntensity),
+    anamorphicThreshold: clampNum(src.anamorphicThreshold, 0.5, 1, d.anamorphicThreshold),
+    anamorphicLength: clampNum(src.anamorphicLength, 0, 1, d.anamorphicLength),
+    anamorphicTint:
+      typeof src.anamorphicTint === 'string' && src.anamorphicTint.trim()
+        ? src.anamorphicTint
+        : d.anamorphicTint,
+    lensEdgeSoftness: clampNum(src.lensEdgeSoftness, 0, 1, d.lensEdgeSoftness),
+    lensSharpRadius: clampNum(src.lensSharpRadius, 0.3, 0.85, d.lensSharpRadius)
+  }
+}
+
+export interface NoirOpticsPlan {
+  bleachOn: boolean
+  anamorphicOn: boolean
+  lensOn: boolean
+  /** Bleach dışındaki ayrı pas gerektiren modüllerden en az biri aktif */
+  needsPass: boolean
+  /** LookIntensity (0..1) ile çarpılmış etkili değerler */
+  bleach: number
+  bleachContrast: number
+  anamorphicIntensity: number
+  anamorphicThreshold: number
+  anamorphicLength: number
+  anamorphicTint: [number, number, number]
+  lensSoftness: number
+  lensSharpRadius: number
+}
+
+const OPTICS_EPS = 0.005
+
+/**
+ * WebGL2 önizleme ve FFmpeg export'un ortak kullandığı optik plan.
+ * Yoğunluğu 0 olan modül `*On = false` olur ve ilgili pas/filtre hiç eklenmez.
+ */
+export function resolveNoirOpticsPlan(nf?: NoirFilmConfig | null): NoirOpticsPlan {
+  const o = normalizeNoirOptics(nf?.optics)
+  const amt = clampNum((nf?.lookIntensity ?? 100) / 100, 0, 1, 1)
+  const bleach = o.bleachBypass * amt
+  const ana = o.anamorphicIntensity * amt
+  const lens = o.lensEdgeSoftness * amt
+  const bleachOn = bleach > OPTICS_EPS
+  const anamorphicOn = ana > OPTICS_EPS
+  const lensOn = lens > OPTICS_EPS
+  return {
+    bleachOn,
+    anamorphicOn,
+    lensOn,
+    needsPass: anamorphicOn || lensOn,
+    bleach,
+    bleachContrast: o.bleachContrast,
+    anamorphicIntensity: ana,
+    anamorphicThreshold: o.anamorphicThreshold,
+    anamorphicLength: o.anamorphicLength,
+    anamorphicTint: resolveAnamorphicTint(o.anamorphicTint),
+    lensSoftness: lens,
+    lensSharpRadius: o.lensSharpRadius
+  }
+}
+
+export function hasActiveNoirOptics(nf?: NoirFilmConfig | null): boolean {
+  const p = resolveNoirOpticsPlan(nf)
+  return p.bleachOn || p.anamorphicOn || p.lensOn
+}
+
 export interface ChromaKeyConfig {
   enabled: boolean
   /** Hex anahtar rengi (varsayılan yeşil ekran: #00B140, mavi ekran: #0047BB) */
@@ -134,6 +260,8 @@ export interface NoirFilmConfig {
   texture: FilmTextureConfig
   lightEffects: LightEffectsConfig
   chromaKey?: ChromaKeyConfig
+  /** Bleach Bypass / Anamorphic Streak / Lens Edge Softness (eski projelerde tanımsız olabilir) */
+  optics?: NoirOpticsConfig
 }
 
 export const NOIR_LOOK_CATEGORIES = [
@@ -172,6 +300,7 @@ export interface NoirLookDefinition {
       diffusion?: Partial<DiffusionEffectConfig>
       mist?: Partial<MistEffectConfig>
     }
+    optics?: Partial<NoirOpticsConfig>
   }
 }
 
@@ -263,7 +392,8 @@ export function defaultNoirFilmConfig(): NoirFilmConfig {
     filmEmulation: defaultFilmEmulation(),
     texture: defaultFilmTexture(),
     lightEffects: defaultLightEffects(),
-    chromaKey: defaultChromaKey()
+    chromaKey: defaultChromaKey(),
+    optics: defaultNoirOptics()
   }
 }
 
@@ -281,7 +411,8 @@ export function cloneNoirFilmConfig(nf?: NoirFilmConfig): NoirFilmConfig {
       diffusion: { ...base.lightEffects.diffusion, ...(nf.lightEffects?.diffusion ?? {}) },
       mist: { ...base.lightEffects.mist, ...(nf.lightEffects?.mist ?? {}) }
     },
-    chromaKey: { ...(base.chromaKey ?? defaultChromaKey()), ...(nf.chromaKey ?? {}) }
+    chromaKey: { ...(base.chromaKey ?? defaultChromaKey()), ...(nf.chromaKey ?? {}) },
+    optics: normalizeNoirOptics(nf.optics)
   }
 }
 
@@ -299,7 +430,7 @@ export function isNeutralNoirFilm(nf?: NoirFilmConfig): boolean {
     (le?.bloom?.enabled && (le.bloom.intensity ?? 0) > 0.5) ||
     (le?.diffusion?.enabled && (le.diffusion.strength ?? 0) > 0.5) ||
     (le?.mist?.enabled && (le.mist.intensity ?? 0) > 0.5)
-  return !emuActive && !texActive && !lightActive
+  return !emuActive && !texActive && !lightActive && !hasActiveNoirOptics(nf)
 }
 
 export function hexToRgb01(hex: string): [number, number, number] {
@@ -819,7 +950,8 @@ export function applyNoirLookToGrade(
       bloom: { ...baseNf.lightEffects.bloom, ...(nfPatch.lightEffects?.bloom ?? {}) },
       diffusion: { ...baseNf.lightEffects.diffusion, ...(nfPatch.lightEffects?.diffusion ?? {}) },
       mist: { ...baseNf.lightEffects.mist, ...(nfPatch.lightEffects?.mist ?? {}) }
-    }
+    },
+    optics: normalizeNoirOptics({ ...baseNf.optics, ...(nfPatch.optics ?? {}) })
   }
 
   return {

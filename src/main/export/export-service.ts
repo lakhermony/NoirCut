@@ -18,6 +18,8 @@ import { probeHardwareEncoders } from './hw-probe'
 import { buildClipEffectsFilters, buildTimelineEffectClipsFilters } from './export-effects'
 import {
   buildAnalogFilmFilters,
+  buildNoirAnamorphicLensFilters,
+  buildNoirBleachBypassFilters,
   buildAspectMaskFilter,
   buildClipMaskFilter,
   buildClipSpeedFilter,
@@ -45,7 +47,7 @@ function resolveExportFfmpegPath(fallbackPath: string): string {
 }
 import { bakeColorGradeToCube, isNeutralGrade } from '../../shared/color'
 import { isAnalogFilmActive } from '../../shared/analog-film'
-import { hexToRgb01 } from '../../shared/noirfilm'
+import { hexToRgb01, resolveNoirOpticsPlan } from '../../shared/noirfilm'
 import { synthesizeCreditFoleyWav } from '../../shared/foley-wav'
 import {
   EXPORT_RESOLUTION_DIM,
@@ -276,11 +278,25 @@ export async function exportTimeline(
       const hasNfBlm = Boolean(nfBlm?.enabled && (nfBlm.intensity ?? 0) > 0.5 && nfInt > 0.01)
       const hasNfDif = Boolean(nfDif?.enabled && (nfDif.strength ?? 0) > 0.5 && nfInt > 0.01)
       const hasNfMst = Boolean(nfMst?.enabled && (nfMst.intensity ?? 0) > 0.5 && nfInt > 0.01)
+      const opticsPlan = resolveNoirOpticsPlan(nf)
 
-      if (halation > 0.5 || mist > 0.5 || hasNfHal || hasNfBlm || hasNfDif || hasNfMst) {
+      if (
+        halation > 0.5 ||
+        mist > 0.5 ||
+        hasNfHal ||
+        hasNfBlm ||
+        hasNfDif ||
+        hasNfMst ||
+        opticsPlan.bleachOn ||
+        opticsPlan.needsPass
+      ) {
         let cur = `fxin${segId}`
         filterParts.push(`[${inIdx}:v]${vChain.join(',')}[${cur}]`)
         vChain.length = 0
+        // Bleach Bypass: renk işlemi olduğu için ışık efektlerinden ÖNCE (WebGL2 shader sırasıyla aynı)
+        const bleachRes = buildNoirBleachBypassFilters({ inLabel: cur, segId, plan: opticsPlan })
+        filterParts.push(...bleachRes.parts)
+        cur = bleachRes.outLabel
         if (halation > 0.5) {
           const a = `hal_a${segId}`
           const b = `hal_b${segId}`
@@ -372,6 +388,16 @@ export async function exportTimeline(
           )
           cur = out
         }
+        // Anamorphic Streak -> Lens Edge Softness: film greninden (vChain'deki noise) ÖNCE uygulanır
+        const opticsRes = buildNoirAnamorphicLensFilters({
+          inLabel: cur,
+          segId,
+          plan: opticsPlan,
+          width,
+          height
+        })
+        filterParts.push(...opticsRes.parts)
+        cur = opticsRes.outLabel
         fxOutLabel = cur
       }
 

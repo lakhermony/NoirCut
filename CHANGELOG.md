@@ -4,6 +4,17 @@ NoirCut Studio projesindeki tüm önemli değişiklikler bu dosyada belgelenir.
 
 ---
 
+## [v1.0.9] — 2026-12-10
+
+### Yeni Özellikler
+- **NoirFilm Optik & Analog Modülleri (`Bleach Bypass`, `Anamorphic Streak`, `Vintage Lens Edge Softness`):**
+  - `Bleach Bypass (Silver Retention)`: Rec.709 parlaklığından kontrastlı gümüş katmanı + Overlay harmanlama (`BleachBypassPanel.tsx`).
+  - `Anamorphic Horizontal Streak`: Eşik üstü parlak alanlarda yatay yönlü anamorfik lens parlaması (`cyan` / `amber` / `neutral` / özel hex, `AnamorphicStreakPanel.tsx`).
+  - `Vintage Lens Edge Softness`: Merkez keskinliğini koruyup köşelere doğru radyal odak düşüşü + ince kromatik dağılım (`LensOpticsPanel.tsx`); 35mm Film Grain bu pas sonrasında uygulanır.
+  - FFmpeg export eşleşmesi (`buildNoirBleachBypassFilters`, `buildNoirAnamorphicLensFilters`) ve **22/22** regresyon testi doğrulaması.
+
+---
+
 ## [v1.0.8] — 2026-12-07
 
 ### Düzeltmeler

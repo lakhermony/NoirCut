@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 21
+const TOTAL_SUITES = 22
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -132,8 +132,20 @@ async function runAllTests() {
       resolveVaapiDevice
     } = require(join(COMPILED_DIR, 'main/export/vaapi-device.js'))
     const {
+      cloneNoirFilmConfig,
+      defaultNoirFilmConfig,
+      defaultNoirOptics,
+      isNeutralNoirFilm,
+      normalizeNoirOptics,
+      parseNoirLookFile,
+      resolveNoirOpticsPlan,
+      serializeNoirLookFile
+    } = require(join(COMPILED_DIR, 'shared/noirfilm.js'))
+    const {
       buildClipMaskFilter,
       buildClipSpeedFilter,
+      buildNoirAnamorphicLensFilters,
+      buildNoirBleachBypassFilters,
       buildSubtitleOverlayFilter,
       escapeDrawtextText,
       escapeFilterPath,
@@ -1263,6 +1275,83 @@ async function runAllTests() {
     assert.equal(animFrames.length, 3)
     assert.deepEqual(animFrames[0].words, ['Merhaba', 'NoirCut', 'dünyası!'])
     console.log(`[PASS] 21/${TOTAL_SUITES} Whisper (-ojf) JSON Ayrıştırıcı, Kelime Zaman Damgaları ve Altyazı Uyumu`)
+
+    // 22. NoirFilm Optik Modülleri (Bleach Bypass, Anamorphic Streak, Vintage Lens Edge Softness)
+    const legacyNf = defaultNoirFilmConfig()
+    delete legacyNf.optics
+    const clonedLegacyNf = cloneNoirFilmConfig(legacyNf)
+    assert.deepEqual(clonedLegacyNf.optics, defaultNoirOptics())
+    assert.equal(isNeutralNoirFilm(clonedLegacyNf), true)
+
+    const zeroPlan = resolveNoirOpticsPlan(clonedLegacyNf)
+    assert.equal(zeroPlan.bleachOn, false)
+    assert.equal(zeroPlan.anamorphicOn, false)
+    assert.equal(zeroPlan.lensOn, false)
+    assert.equal(zeroPlan.needsPass, false)
+    assert.deepEqual(buildNoirBleachBypassFilters({ inLabel: 'vin', segId: 99, plan: zeroPlan }).parts, [])
+    assert.deepEqual(
+      buildNoirAnamorphicLensFilters({ inLabel: 'vin', segId: 99, plan: zeroPlan, width: 1280, height: 720 }).parts,
+      []
+    )
+
+    const customOptics = normalizeNoirOptics({
+      bleachBypass: 0.75,
+      bleachContrast: 0.6,
+      anamorphicIntensity: 0.65,
+      anamorphicThreshold: 0.8,
+      anamorphicLength: 0.7,
+      anamorphicTint: 'cyan',
+      lensEdgeSoftness: 0.8,
+      lensSharpRadius: 0.5
+    })
+    const activeNf = { ...defaultNoirFilmConfig(), optics: customOptics }
+    assert.equal(isNeutralNoirFilm(activeNf), false)
+    const activePlan = resolveNoirOpticsPlan(activeNf)
+    assert.equal(activePlan.bleachOn, true)
+    assert.equal(activePlan.anamorphicOn, true)
+    assert.equal(activePlan.lensOn, true)
+
+    const bleachGraph = buildNoirBleachBypassFilters({ inLabel: 'vin', segId: 1, plan: activePlan })
+    assert.ok(bleachGraph.parts.some((p) => p.includes('blend=all_mode=overlay')))
+    const opticsGraph = buildNoirAnamorphicLensFilters({
+      inLabel: bleachGraph.outLabel,
+      segId: 1,
+      plan: activePlan,
+      width: 320,
+      height: 180
+    })
+    assert.ok(opticsGraph.parts.some((p) => p.includes('sigmaV=0') && p.includes('gblur=')))
+    assert.ok(opticsGraph.parts.some((p) => p.includes('blend=all_mode=screen')))
+    assert.ok(opticsGraph.parts.some((p) => p.includes('geq=lum=')))
+    assert.ok(opticsGraph.parts.some((p) => p.includes('maskedmerge')))
+
+    // Serileştirme & geriye dönük uyumluluk (.noirlook)
+    const legacyLookRaw = serializeNoirLookFile({
+      id: 'legacy-look-1',
+      name: 'Legacy Look',
+      category: 'Film Noir',
+      description: 'Optics alanı olmadan',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      swatches: ['#111111', '#555555', '#EEEEEE'],
+      grade: { ...defaultColorGrade(), noirFilm: activeNf }
+    })
+    const reparsedLook = parseNoirLookFile(legacyLookRaw)
+    assert.equal(reparsedLook.grade.noirFilm.optics.bleachBypass, 0.75)
+    assert.equal(reparsedLook.grade.noirFilm.optics.anamorphicTint, 'cyan')
+
+    // Gerçek FFmpeg üzerinde üretilen filtergraph doğrulaması
+    const fullOpticsFilter = [
+      `[0:v]format=rgb24[vin]`,
+      ...bleachGraph.parts,
+      ...opticsGraph.parts
+    ].join(';')
+    execFileSync(
+      ffmpegPath,
+      ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:d=0.1', '-filter_complex', fullOpticsFilter, '-map', `[${opticsGraph.outLabel}]`, '-frames:v', '1', '-f', 'null', '-'],
+      { stdio: 'pipe' }
+    )
+    console.log(`[PASS] 22/${TOTAL_SUITES} NoirFilm Optik Modülleri (Bleach Bypass, Anamorphic Streak, Lens Softness)`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

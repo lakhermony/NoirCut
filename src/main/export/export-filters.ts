@@ -17,6 +17,7 @@ import {
   isAnalogHalationActive,
   type AnalogFilmConfig
 } from '../../shared/analog-film'
+import type { NoirOpticsPlan } from '../../shared/noirfilm'
 
 /**
  * FFmpeg filtergraph dosya yolu kaçışı (ör. lut3d=file=...:interp=trilinear).
@@ -225,6 +226,109 @@ export function buildAnalogFilmFilters(opts: {
     )
     parts.push(`[${b0}]format=gbrp[${b0}f]`)
     parts.push(`[${b0}f][${noisy}][${mask}]maskedmerge,format=rgb24[${out}]`)
+    cur = out
+  }
+
+  return { parts, outLabel: cur }
+}
+
+/**
+ * NoirFilm Bleach Bypass (Gümüş Tutma) — WebGL2 `u_bleach` bloğuyla aynı matematik:
+ *  Rec.709 luma → kontrastlı gümüş katmanı (k = 1 + 1.6·contrast) → Overlay(taban = renk) → yoğunluk ile karışım.
+ * Yoğunluk 0 ise (plan.bleachOn=false) hiçbir filtre eklenmez.
+ */
+export function buildNoirBleachBypassFilters(opts: {
+  inLabel: string
+  segId: number | string
+  plan: NoirOpticsPlan
+}): { parts: string[]; outLabel: string } {
+  const { plan, segId } = opts
+  if (!plan.bleachOn) return { parts: [], outLabel: opts.inLabel }
+  const a = `nbb_a${segId}`
+  const b = `nbb_b${segId}`
+  const s = `nbb_s${segId}`
+  const out = `nbb_o${segId}`
+  const k = 1 + plan.bleachContrast * 1.6
+  const contrastExpr = `clip((val-128)*${k.toFixed(4)}+128,0,255)`
+  const opacity = Math.min(1, plan.bleach).toFixed(3)
+  const parts: string[] = []
+  parts.push(`[${opts.inLabel}]split=2[${a}][${b}]`)
+  parts.push(
+    `[${b}]format=rgb24,` +
+      `colorchannelmixer=rr=0.2126:rg=0.7152:rb=0.0722:gr=0.2126:gg=0.7152:gb=0.0722:br=0.2126:bg=0.7152:bb=0.0722,` +
+      `lut=r='${contrastExpr}':g='${contrastExpr}':b='${contrastExpr}'[${s}]`
+  )
+  parts.push(`[${a}][${s}]blend=all_mode=overlay:all_opacity=${opacity},format=rgb24[${out}]`)
+  return { parts, outLabel: out }
+}
+
+/** Anamorphic streak parlak alan sigma'sı (px) — WebGL2 optik pasındaki iki geçişli blur ile aynı formül. */
+export function anamorphicStreakSigmaPx(width: number, length01: number): number {
+  return Math.max(1, width * (0.015 + 0.17 * length01))
+}
+
+/**
+ * NoirFilm Anamorphic Horizontal Streak + Vintage Lens Edge Softness.
+ *  Streak : curves(eşik) → yatay gblur (sigmaV=0) → tint(colorchannelmixer, kazanç 1.8) → screen blend (opaklık = yoğunluk)
+ *  Lens   : radyal `geq` maskesi (smoothstep, en-boy düzeltmeli) + `maskedmerge` (keskin ↔ blur)
+ * Her ikisi de film greninden ÖNCE çalışır (grain çağıran tarafta vChain'e sonradan eklenir).
+ */
+export function buildNoirAnamorphicLensFilters(opts: {
+  inLabel: string
+  segId: number | string
+  plan: NoirOpticsPlan
+  width: number
+  height: number
+}): { parts: string[]; outLabel: string } {
+  const { plan, segId, width, height } = opts
+  const parts: string[] = []
+  let cur = opts.inLabel
+
+  if (plan.anamorphicOn) {
+    const a = `nan_a${segId}`
+    const b = `nan_b${segId}`
+    const g = `nan_g${segId}`
+    const out = `nan_o${segId}`
+    const sigma = anamorphicStreakSigmaPx(width, plan.anamorphicLength)
+    const dn = 4
+    const smallW = Math.max(16, Math.ceil(width / dn))
+    const [tr, tg, tb] = plan.anamorphicTint
+    const gain = 1.8
+    const thr = Math.min(0.99, Math.max(0.5, plan.anamorphicThreshold)).toFixed(3)
+    parts.push(`[${cur}]split=2[${a}][${b}]`)
+    parts.push(
+      `[${b}]curves=all='0/0 ${thr}/0 1/1',scale=${smallW}:${height}:flags=bilinear,` +
+        `gblur=sigma=${(sigma / dn).toFixed(2)}:sigmaV=0,` +
+        `scale=${width}:${height}:flags=bilinear,format=rgb24,` +
+        `colorchannelmixer=rr=${(tr * gain).toFixed(3)}:gg=${(tg * gain).toFixed(3)}:bb=${(tb * gain).toFixed(3)}[${g}]`
+    )
+    parts.push(
+      `[${a}][${g}]blend=all_mode=screen:all_opacity=${Math.min(1, plan.anamorphicIntensity).toFixed(3)},format=rgb24[${out}]`
+    )
+    cur = out
+  }
+
+  if (plan.lensOn) {
+    const b0 = `nlz_0_${segId}`
+    const b1 = `nlz_1_${segId}`
+    const b2 = `nlz_2_${segId}`
+    const blr = `nlz_b${segId}`
+    const msk = `nlz_m${segId}`
+    const base = `nlz_f${segId}`
+    const out = `nlz_o${segId}`
+    const asp = width / Math.max(1, height)
+    const r0 = plan.lensSharpRadius
+    const sigma = Math.max(0.5, height * 0.007 * plan.lensSoftness)
+    const hyp = Math.hypot(asp * 0.5, 0.5)
+    const t =
+      `clip((hypot(((X+0.5)/W-0.5)*${asp.toFixed(5)},(Y+0.5)/H-0.5)/${hyp.toFixed(5)}-${r0.toFixed(3)})/${(1 - r0).toFixed(3)},0,1)`
+    parts.push(`[${cur}]split=3[${b0}][${b1}][${b2}]`)
+    parts.push(`[${b1}]gblur=sigma=${sigma.toFixed(2)},format=gbrp[${blr}]`)
+    parts.push(
+      `[${b2}]scale=320:180,format=gray,geq=lum='255*(${t})*(${t})*(3-2*(${t}))',scale=${width}:${height}:flags=bilinear,format=gbrp[${msk}]`
+    )
+    parts.push(`[${b0}]format=gbrp[${base}]`)
+    parts.push(`[${base}][${blr}][${msk}]maskedmerge,format=rgb24[${out}]`)
     cur = out
   }
 

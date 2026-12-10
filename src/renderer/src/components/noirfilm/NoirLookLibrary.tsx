@@ -3,6 +3,7 @@ import type { ColorGrade } from '../../../../shared/color'
 import type { Lut3D } from '../../../../shared/lut'
 import {
   applyNoirLookToGrade,
+  cloneNoirFilmConfig,
   NOIR_LOOK_CATEGORIES,
   NOIR_LOOKS,
   type NoirLookCategory,
@@ -100,10 +101,10 @@ export default function NoirLookLibrary({
       return {
         ...customMatch.grade,
         noirFilm: {
-          ...(customMatch.grade.noirFilm ?? {}),
+          ...cloneNoirFilmConfig(customMatch.grade.noirFilm),
           activeLookId: look.id,
           lookIntensity: grade.noirFilm?.lookIntensity ?? 100
-        } as NonNullable<ColorGrade['noirFilm']>
+        }
       }
     }
     return applyNoirLookToGrade(grade, look, grade.noirFilm?.lookIntensity ?? 100)

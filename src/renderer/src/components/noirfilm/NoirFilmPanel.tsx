@@ -5,15 +5,19 @@ import {
   cloneNoirFilmConfig,
   defaultChromaKey,
   defaultNoirFilmConfig,
+  defaultNoirOptics,
   type NoirFilmConfig,
   type NoirLookPreset
 } from '../../../../shared/noirfilm'
+import AnamorphicStreakPanel from './AnamorphicStreakPanel'
+import BleachBypassPanel from './BleachBypassPanel'
 import BloomPanel from './BloomPanel'
 import ChromaKeyPanel from './ChromaKeyPanel'
 import DiffusionPanel from './DiffusionPanel'
 import FilmEmulationPanel from './FilmEmulationPanel'
 import FilmGrainPanel from './FilmGrainPanel'
 import HalationPanel from './HalationPanel'
+import LensOpticsPanel from './LensOpticsPanel'
 import {
   LookComparisonBar,
   type ComparisonMode
@@ -257,12 +261,18 @@ export default function NoirFilmPanel({
         )}
 
         {section === 'film' && (
-          <FilmEmulationPanel
-            config={nf.filmEmulation}
-            onChange={(filmEmulation) =>
-              updateNf((cur) => ({ ...cur, filmEmulation }))
-            }
-          />
+          <div className="flex flex-col gap-3">
+            <FilmEmulationPanel
+              config={nf.filmEmulation}
+              onChange={(filmEmulation) =>
+                updateNf((cur) => ({ ...cur, filmEmulation }))
+              }
+            />
+            <BleachBypassPanel
+              config={nf.optics ?? defaultNoirOptics()}
+              onChange={(optics) => updateNf((cur) => ({ ...cur, optics }))}
+            />
+          </div>
         )}
 
         {section === 'texture' && (
@@ -312,6 +322,14 @@ export default function NoirFilmPanel({
                   lightEffects: { ...cur.lightEffects, mist }
                 }))
               }
+            />
+            <AnamorphicStreakPanel
+              config={nf.optics ?? defaultNoirOptics()}
+              onChange={(optics) => updateNf((cur) => ({ ...cur, optics }))}
+            />
+            <LensOpticsPanel
+              config={nf.optics ?? defaultNoirOptics()}
+              onChange={(optics) => updateNf((cur) => ({ ...cur, optics }))}
             />
           </div>
         )}

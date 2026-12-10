@@ -16,7 +16,7 @@ import {
 } from '../../../shared/color'
 import type { Lut3D } from '../../../shared/lut'
 import type { EffectType, ResolvedEffectStep } from '../../../shared/effects'
-import { hexToRgb01 } from '../../../shared/noirfilm'
+import { hexToRgb01, resolveNoirOpticsPlan } from '../../../shared/noirfilm'
 import {
   HALATION_GAIN,
   HALATION_TINT,
@@ -93,6 +93,8 @@ uniform vec4 u_nfDiffusion;
 uniform vec4 u_nfMist;
 uniform vec4 u_nfGrain1;
 uniform vec4 u_nfGrain2;
+uniform vec2 u_bleach; // x: amount (lookIntensity uygulanmış), y: contrast
+uniform float u_optHandoff; // 1: grain + kenar yumuşaklığı optik pasında uygulanır (raw bölgeler alpha=0 ile işaretlenir)
 uniform float u_compareMode;
 uniform vec4 u_ckParams; // x: enabled, y: tolerance, z: edgeSoftness, w: spillSuppression
 uniform vec3 u_ckColor;
@@ -292,17 +294,17 @@ void main() {
   }
 
   if (u_compareMode > 3.5) {
-    outColor = vec4(raw, 1.0);
+    outColor = vec4(raw, u_optHandoff > 0.5 ? 0.0 : 1.0);
     return;
   }
   if (u_compareMode > 2.5 && v_uv.x < 0.5) {
-    outColor = vec4(raw, 1.0);
+    outColor = vec4(raw, u_optHandoff > 0.5 ? 0.0 : 1.0);
     return;
   }
   if ((u_compareMode > 0.5 && u_compareMode < 1.5 && v_uv.x < u_wipe) ||
       (u_compareMode > 1.5 && u_compareMode < 2.5 && v_uv.y < u_wipe) ||
       (u_split > 0.5 && v_uv.x < u_wipe)) {
-    outColor = vec4(raw, 1.0);
+    outColor = vec4(raw, u_optHandoff > 0.5 ? 0.0 : 1.0);
     return;
   }
 
@@ -397,6 +399,17 @@ void main() {
   // 6a) NoirFilm Dijital Film Emülasyonu
   c = applyFilmEmulation(c);
 
+  // 6a-2) Bleach Bypass (Gümüş Tutma): Rec.709 luma'dan kontrastlı gümüş katmanı, Overlay ile renk üzerine karıştırılır.
+  if (u_bleach.x > 0.001) {
+    float bl = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float bk = 1.0 + u_bleach.y * 1.6;
+    vec3 silver = vec3(clamp((bl - 0.5) * bk + 0.5, 0.0, 1.0));
+    vec3 ovLo = 2.0 * c * silver;
+    vec3 ovHi = 1.0 - 2.0 * (1.0 - c) * (1.0 - silver);
+    vec3 overlaid = clamp(mix(ovLo, ovHi, step(vec3(0.5), c)), 0.0, 1.0);
+    c = mix(c, overlaid, clamp(u_bleach.x, 0.0, 1.0));
+  }
+
   // 6b) Sinema Lens Fiziği: Klasik + NoirFilm Işık Efektleri
   float sizeScale = max(1.0, 1.0 / (u_texel.y * 1080.0));
   if (u_halation > 0.001 || u_mist > 0.001) {
@@ -447,13 +460,13 @@ void main() {
     c *= vig;
   }
 
-  // 8) Organic 35mm Film Grain + NoirFilm Texture
-  if (u_filmGrain > 0.001) {
+  // 8) Organic 35mm Film Grain + NoirFilm Texture (optik pas aktifse grain, lens kenar yumuşaklığından SONRA optik pasında uygulanır)
+  if (u_filmGrain > 0.001 && u_optHandoff < 0.5) {
     float n = hash12(sampleUv * vec2(1280.0, 720.0) + vec2(u_time * 37.0, u_time * 19.0)) - 0.5;
     float midWeight = 1.0 - abs(dot(c, vec3(0.333)) - 0.5) * 1.4;
     c += n * u_filmGrain * 0.16 * max(0.25, midWeight);
   }
-  if (u_nfGrain1.x > 0.5 && u_nfGrain1.y > 0.001 && u_nfIntensity > 0.001) {
+  if (u_optHandoff < 0.5 && u_nfGrain1.x > 0.5 && u_nfGrain1.y > 0.001 && u_nfIntensity > 0.001) {
     float grainPx = mix(1.0, 3.2, u_nfGrain1.z);
     vec2 gCoord = floor((sampleUv * vec2(1280.0, 720.0)) / grainPx);
     float nLuma = hash12(gCoord + vec2(u_time * 43.0, u_time * 23.0)) - 0.5;
@@ -511,6 +524,103 @@ void main() {
     sum += sampleSrc(v_uv - off) * w[i];
   }
   outColor = vec4(sum, 1.0);
+}`
+
+// NoirFilm Optik Pası: Anamorphic Streak (screen) -> Vintage Lens Edge Softness (radyal çok-örnekli blur + kromatik dağılım) -> Film Grain.
+// Grain bilinçli olarak EN SON uygulanır: 35mm gren, yumuşatılmış lens köşelerinde de keskin kalır.
+const OPTICS_FRAG_SRC = `#version 300 es
+precision highp float;
+in vec2 v_uv;
+out vec4 outColor;
+uniform sampler2D u_src;
+uniform sampler2D u_streak;
+uniform vec2 u_res;
+uniform float u_time;
+uniform float u_anaOn;
+uniform float u_anaIntensity;
+uniform vec3 u_anaTint;
+uniform float u_lensSoft;
+uniform float u_lensRadius;
+uniform float u_filmGrain;
+uniform float u_nfIntensity;
+uniform vec4 u_nfGrain1;
+uniform vec4 u_nfGrain2;
+
+const float ANA_GAIN = 1.8;
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+vec3 composeAt(vec2 uv) {
+  vec3 c = texture(u_src, clamp(uv, 0.0, 1.0)).rgb;
+  if (u_anaOn > 0.5) {
+    vec3 st = clamp(texture(u_streak, clamp(uv, 0.0, 1.0)).rgb * u_anaTint * ANA_GAIN, 0.0, 1.0);
+    vec3 screened = 1.0 - (1.0 - c) * (1.0 - st);
+    c = mix(c, screened, clamp(u_anaIntensity, 0.0, 1.0));
+  }
+  return c;
+}
+
+void main() {
+  vec4 s = texture(u_src, v_uv);
+  // alpha = 0: karşılaştırma (before/original) bölgesi, optik işlem uygulanmaz
+  if (s.a < 0.5) {
+    outColor = vec4(s.rgb, 1.0);
+    return;
+  }
+
+  vec3 c = composeAt(v_uv);
+
+  if (u_lensSoft > 0.001) {
+    float asp = u_res.x / max(1.0, u_res.y);
+    vec2 p = (v_uv - 0.5) * vec2(asp, 1.0);
+    float r = length(p) / length(vec2(asp, 1.0) * 0.5);
+    float t = clamp((r - u_lensRadius) / max(0.001, 1.0 - u_lensRadius), 0.0, 1.0);
+    float m = t * t * (3.0 - 2.0 * t);
+    float radiusPx = m * u_lensSoft * 0.014 * u_res.y;
+    if (radiusPx > 0.4) {
+      float disp = smoothstep(0.55, 1.0, u_lensSoft) * 0.3 * m;
+      vec3 acc = c;
+      float ws = 1.0;
+      for (int i = 0; i < 16; i++) {
+        float a = float(i) * 2.39996323;
+        float rr = sqrt((float(i) + 0.5) / 16.0);
+        vec2 off = vec2(cos(a), sin(a)) * rr * radiusPx / u_res;
+        vec3 tap = composeAt(v_uv + off);
+        if (disp > 0.001) {
+          tap.r = composeAt(v_uv + off * (1.0 + disp)).r;
+          tap.b = composeAt(v_uv + off * (1.0 - disp)).b;
+        }
+        acc += tap;
+        ws += 1.0;
+      }
+      c = acc / ws;
+    }
+  }
+
+  if (u_filmGrain > 0.001) {
+    float n = hash12(v_uv * vec2(1280.0, 720.0) + vec2(u_time * 37.0, u_time * 19.0)) - 0.5;
+    float midWeight = 1.0 - abs(dot(c, vec3(0.333)) - 0.5) * 1.4;
+    c += n * u_filmGrain * 0.16 * max(0.25, midWeight);
+  }
+  if (u_nfGrain1.x > 0.5 && u_nfGrain1.y > 0.001 && u_nfIntensity > 0.001) {
+    float grainPx = mix(1.0, 3.2, u_nfGrain1.z);
+    vec2 gCoord = floor((v_uv * vec2(1280.0, 720.0)) / grainPx);
+    float nLuma = hash12(gCoord + vec2(u_time * 43.0, u_time * 23.0)) - 0.5;
+    float nR = hash12(gCoord + vec2(u_time * 31.0 + 17.0, u_time * 13.0)) - 0.5;
+    float nG = hash12(gCoord + vec2(u_time * 29.0, u_time * 41.0 + 11.0)) - 0.5;
+    float nB = hash12(gCoord + vec2(u_time * 53.0 + 7.0, u_time * 19.0)) - 0.5;
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float toneWeight = max(0.22, 1.0 - abs(l - u_nfGrain2.y) * 1.45);
+    float amp = u_nfGrain1.y * (0.08 + u_nfGrain1.w * 0.14) * (1.0 - u_nfGrain2.x * 0.35) * u_nfIntensity;
+    vec3 grainVec = vec3(nLuma) * u_nfGrain2.z + vec3(nR, nG, nB) * (u_nfGrain2.w * 0.65);
+    c += grainVec * amp * toneWeight;
+  }
+
+  outColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`
 
 const POST_FRAG_SRC = `#version 300 es
@@ -1072,6 +1182,10 @@ export class WebGLColorEngine {
   private texBlurH: WebGLTexture | null = null
   private fboBlurV: WebGLFramebuffer | null = null
   private texBlurV: WebGLTexture | null = null
+  private fboOptics: WebGLFramebuffer | null = null
+  private texOptics: WebGLTexture | null = null
+  private opticsProg!: WebGLProgram
+  private opticsLoc: Record<string, WebGLUniformLocation | null> = {}
   private fboW = 0
   private fboH = 0
   private stillTex: WebGLTexture | null = null
@@ -1201,6 +1315,8 @@ export class WebGLColorEngine {
       'u_nfMist',
       'u_nfGrain1',
       'u_nfGrain2',
+      'u_bleach',
+      'u_optHandoff',
       'u_compareMode',
       'u_ckParams',
       'u_ckColor',
@@ -1254,6 +1370,25 @@ export class WebGLColorEngine {
     }
 
     this.postProg = linkPass(POST_FRAG_SRC)
+    this.opticsProg = linkPass(OPTICS_FRAG_SRC)
+    this.opticsLoc = {}
+    for (const n of [
+      'u_src',
+      'u_streak',
+      'u_res',
+      'u_time',
+      'u_anaOn',
+      'u_anaIntensity',
+      'u_anaTint',
+      'u_lensSoft',
+      'u_lensRadius',
+      'u_filmGrain',
+      'u_nfIntensity',
+      'u_nfGrain1',
+      'u_nfGrain2'
+    ]) {
+      this.opticsLoc[n] = gl.getUniformLocation(this.opticsProg, n)
+    }
     this.postLoc = {
       u_gradeTex: gl.getUniformLocation(this.postProg, 'u_gradeTex'),
       u_halTex: gl.getUniformLocation(this.postProg, 'u_halTex'),
@@ -1301,6 +1436,10 @@ export class WebGLColorEngine {
     if (this.texBlurH) gl.deleteTexture(this.texBlurH)
     if (this.fboBlurV) gl.deleteFramebuffer(this.fboBlurV)
     if (this.texBlurV) gl.deleteTexture(this.texBlurV)
+    if (this.fboOptics) gl.deleteFramebuffer(this.fboOptics)
+    if (this.texOptics) gl.deleteTexture(this.texOptics)
+    this.fboOptics = null
+    this.texOptics = null
     this.fboFxA = null
     this.texFxA = null
     this.fboFxB = null
@@ -1323,6 +1462,9 @@ export class WebGLColorEngine {
     const g = this.createFboPair(w, h)
     const bh = this.createFboPair(w, h)
     const bv = this.createFboPair(w, h)
+    const op = this.createFboPair(w, h)
+    this.fboOptics = op.fbo
+    this.texOptics = op.tex
     this.fboFxA = fa.fbo
     this.texFxA = fa.tex
     this.fboFxB = fb.fbo
@@ -1828,18 +1970,93 @@ export class WebGLColorEngine {
     const useStillCompare = this.hasStill && cmpVal > 0.5 && cmpVal < 3.5
     const usePostPass = isAnalogFilmActive(analog) || useStillCompare
 
-    if (!usePostPass) {
+    // NoirFilm Optik Modülleri (0 olan modülün pası tamamen atlanır; false color aktifken optik pas çalışmaz)
+    const optics = resolveNoirOpticsPlan(nf)
+    const bleachOn = optics.bleachOn && !falseColor
+    const opticsPassOn = optics.needsPass && !falseColor
+    gl.uniform2f(this.loc['u_bleach'], bleachOn ? optics.bleach : 0, optics.bleachContrast)
+    gl.uniform1f(this.loc['u_optHandoff'], opticsPassOn ? 1 : 0)
+
+    if (!usePostPass && !opticsPassOn) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.uniform1f(this.loc['u_compareMode'], cmpVal)
       gl.drawArrays(gl.TRIANGLES, 0, 6)
       return true
     }
 
-    // Pass 1: Renk derecelendirme + LUT + LGG -> texGrade
+    // Pass 1: Renk derecelendirme + LUT + LGG + Bleach Bypass -> texGrade
     this.ensurePostFbos(canvas.width, canvas.height)
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fboGrade)
     gl.uniform1f(this.loc['u_compareMode'], useStillCompare ? 0 : cmpVal)
     gl.drawArrays(gl.TRIANGLES, 0, 6)
+
+    // Pass 1b: Optik pas zinciri (Anamorphic Streak -> Lens Edge Softness -> Film Grain)
+    let gradeSrc: WebGLTexture | null = this.texGrade
+    if (opticsPassOn) {
+      if (optics.anamorphicOn) {
+        // Sigma(px) ≈ 5.3 * stride (iki geçişli 9-tap: stride s ve 2.6 s). Çizgi uzunluğu genişliğin %1.5–18.5'i.
+        const sigmaPx = canvas.width * (0.015 + 0.17 * optics.anamorphicLength)
+        const s1 = Math.max(1, sigmaPx / 5.3)
+        const s2 = s1 * 2.6
+        gl.useProgram(this.blurProg)
+        gl.uniform1i(this.blurLoc['u_tex'], 0)
+        // Streak A1: eşik üstü parlak alanlar + geniş yatay blur -> texFxA
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.fboFxA)
+        gl.activeTexture(gl.TEXTURE0)
+        gl.bindTexture(gl.TEXTURE_2D, this.texGrade)
+        gl.uniform2f(this.blurLoc['u_texelDir'], s1 / canvas.width, 0)
+        gl.uniform1f(this.blurLoc['u_extract'], 1)
+        gl.uniform1f(this.blurLoc['u_threshold'], optics.anamorphicThreshold)
+        gl.drawArrays(gl.TRIANGLES, 0, 6)
+        // Streak A2: ikinci geniş yatay blur -> texFxB
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.fboFxB)
+        gl.bindTexture(gl.TEXTURE_2D, this.texFxA)
+        gl.uniform2f(this.blurLoc['u_texelDir'], s2 / canvas.width, 0)
+        gl.uniform1f(this.blurLoc['u_extract'], 0)
+        gl.drawArrays(gl.TRIANGLES, 0, 6)
+      }
+
+      gl.useProgram(this.opticsProg)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, usePostPass ? this.fboOptics : null)
+      gl.activeTexture(gl.TEXTURE0)
+      gl.bindTexture(gl.TEXTURE_2D, this.texGrade)
+      gl.uniform1i(this.opticsLoc['u_src'], 0)
+      gl.activeTexture(gl.TEXTURE1)
+      gl.bindTexture(gl.TEXTURE_2D, optics.anamorphicOn ? this.texFxB : this.texGrade)
+      gl.uniform1i(this.opticsLoc['u_streak'], 1)
+      gl.uniform2f(this.opticsLoc['u_res'], canvas.width, canvas.height)
+      gl.uniform1f(this.opticsLoc['u_time'], (performance.now() % 10000) / 1000)
+      gl.uniform1f(this.opticsLoc['u_anaOn'], optics.anamorphicOn ? 1 : 0)
+      gl.uniform1f(this.opticsLoc['u_anaIntensity'], optics.anamorphicIntensity)
+      gl.uniform3f(
+        this.opticsLoc['u_anaTint'],
+        optics.anamorphicTint[0],
+        optics.anamorphicTint[1],
+        optics.anamorphicTint[2]
+      )
+      gl.uniform1f(this.opticsLoc['u_lensSoft'], optics.lensOn ? optics.lensSoftness : 0)
+      gl.uniform1f(this.opticsLoc['u_lensRadius'], optics.lensSharpRadius)
+      gl.uniform1f(this.opticsLoc['u_filmGrain'], (grade.filmGrain ?? 0) / 100)
+      gl.uniform1f(this.opticsLoc['u_nfIntensity'], nfInt)
+      gl.uniform4f(
+        this.opticsLoc['u_nfGrain1'],
+        grainActive ? 1 : 0,
+        (tex?.amount ?? 0) / 100,
+        (tex?.size ?? 38) / 100,
+        (tex?.strength ?? 45) / 100
+      )
+      gl.uniform4f(
+        this.opticsLoc['u_nfGrain2'],
+        (tex?.softness ?? 35) / 100,
+        (tex?.distribution ?? 50) / 100,
+        (tex?.luminanceGrain ?? 75) / 100,
+        (tex?.colorGrain ?? 25) / 100
+      )
+      gl.drawArrays(gl.TRIANGLES, 0, 6)
+      gl.activeTexture(gl.TEXTURE0)
+      if (!usePostPass) return true
+      gradeSrc = this.texOptics
+    }
 
     const halOn = isAnalogHalationActive(analog)
     const hp = analogHalationParams(analog)
@@ -1849,7 +2066,7 @@ export class WebGLColorEngine {
       // Pass 2a: Eşik üstü parlak alanlar + Yatay Gauss Blur -> texBlurH
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.fboBlurH)
       gl.activeTexture(gl.TEXTURE0)
-      gl.bindTexture(gl.TEXTURE_2D, this.texGrade)
+      gl.bindTexture(gl.TEXTURE_2D, gradeSrc)
       gl.uniform1i(this.blurLoc['u_tex'], 0)
       gl.uniform2f(this.blurLoc['u_texelDir'], stepPx / canvas.width, 0)
       gl.uniform1f(this.blurLoc['u_extract'], 1)
@@ -1868,15 +2085,15 @@ export class WebGLColorEngine {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.useProgram(this.postProg)
     gl.activeTexture(gl.TEXTURE0)
-    gl.bindTexture(gl.TEXTURE_2D, this.texGrade)
+    gl.bindTexture(gl.TEXTURE_2D, gradeSrc)
     gl.uniform1i(this.postLoc['u_gradeTex'], 0)
 
     gl.activeTexture(gl.TEXTURE1)
-    gl.bindTexture(gl.TEXTURE_2D, halOn ? this.texBlurV : this.texGrade)
+    gl.bindTexture(gl.TEXTURE_2D, halOn ? this.texBlurV : gradeSrc)
     gl.uniform1i(this.postLoc['u_halTex'], 1)
 
     gl.activeTexture(gl.TEXTURE2)
-    gl.bindTexture(gl.TEXTURE_2D, useStillCompare ? this.stillTex : this.texGrade)
+    gl.bindTexture(gl.TEXTURE_2D, useStillCompare ? this.stillTex : gradeSrc)
     gl.uniform1i(this.postLoc['u_stillTex'], 2)
 
     const gp = analogGrainParams(analog)
@@ -1915,5 +2132,6 @@ export class WebGLColorEngine {
     gl.deleteProgram(this.fxProg)
     gl.deleteProgram(this.blurProg)
     gl.deleteProgram(this.postProg)
+    gl.deleteProgram(this.opticsProg)
   }
 }
