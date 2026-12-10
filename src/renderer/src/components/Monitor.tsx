@@ -57,6 +57,11 @@ export default function Monitor({
   grade,
   activeLut,
   creditOverlay,
+  creditOverlays,
+  selectedCreditClipId = null,
+  onSelectCreditClip,
+  onUpdateCreditPosition,
+  onDoubleClickCreditEdit,
   wbPickerActive = false,
   onPickWbRgb,
   onCancelWbPicker,
@@ -106,12 +111,25 @@ export default function Monitor({
   grade: ColorGrade
   activeLut: Lut3D | null
   creditOverlay?: {
+    clipId?: string
     credit: CreditConfig
     localTime: number
     clipStart?: number
     duration: number
     isPreview?: boolean
   } | null
+  creditOverlays?: Array<{
+    clipId?: string
+    credit: CreditConfig
+    localTime: number
+    clipStart?: number
+    duration: number
+    isPreview?: boolean
+  }>
+  selectedCreditClipId?: string | null
+  onSelectCreditClip?: (clipId: string) => void
+  onUpdateCreditPosition?: (clipId: string | null, x: number, y: number) => void
+  onDoubleClickCreditEdit?: () => void
   wbPickerActive?: boolean
   onPickWbRgb?: (r01: number, g01: number, b01: number) => void
   onCancelWbPicker?: () => void
@@ -1414,17 +1432,61 @@ export default function Monitor({
             </div>
           )}
 
-          {creditOverlay && (
-            <CreditOverlay
-              credit={creditOverlay.credit}
-              localTime={creditOverlay.localTime}
-              clipStart={creditOverlay.clipStart}
-              subscribeTime={subscribeTime}
-              duration={creditOverlay.duration}
-              playing={playing}
-              isPreview={creditOverlay.isPreview}
-            />
-          )}
+          {(() => {
+            const activeCreditOverlays =
+              creditOverlays && creditOverlays.length > 0
+                ? creditOverlays
+                : creditOverlay
+                  ? [creditOverlay]
+                  : []
+            if (activeCreditOverlays.length === 0) return null
+            const boxAspect = 16 / 9
+            const mediaAspect =
+              media?.width && media?.height && media.height > 0
+                ? media.width / media.height
+                : boxAspect
+            let widthPct = 100
+            let heightPct = 100
+            if (Math.abs(mediaAspect - boxAspect) > 0.01) {
+              if (mediaAspect > boxAspect) {
+                heightPct = (boxAspect / mediaAspect) * 100
+              } else {
+                widthPct = (mediaAspect / boxAspect) * 100
+              }
+            }
+            return (
+              <div
+                data-testid="credit-frame-bounds"
+                className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+                style={{ width: `${widthPct}%`, height: `${heightPct}%` }}
+              >
+                {activeCreditOverlays.map((ov, idx) => {
+                  const cid = ov.clipId ?? null
+                  const isSel = cid ? selectedCreditClipId === cid : Boolean(ov.isPreview)
+                  return (
+                    <CreditOverlay
+                      key={cid ?? `preview-${idx}`}
+                      credit={ov.credit}
+                      localTime={ov.localTime}
+                      clipStart={ov.clipStart}
+                      subscribeTime={subscribeTime}
+                      duration={ov.duration}
+                      playing={playing}
+                      isPreview={ov.isPreview}
+                      selected={isSel}
+                      onSelect={cid && onSelectCreditClip ? () => onSelectCreditClip(cid) : undefined}
+                      onUpdatePosition={
+                        onUpdateCreditPosition
+                          ? (x, y) => onUpdateCreditPosition(cid, x, y)
+                          : undefined
+                      }
+                      onDoubleClickEdit={onDoubleClickCreditEdit}
+                    />
+                  )
+                })}
+              </div>
+            )
+          })()}
 
           {/* Power Window / Blur / Mosaic / Vignette Canlı Maske Katmanı */}
           {activeClip?.mask?.enabled && (() => {

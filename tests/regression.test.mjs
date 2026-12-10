@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 25
+const TOTAL_SUITES = 26
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -125,9 +125,11 @@ async function runAllTests() {
     } = require(join(COMPILED_DIR, 'shared/color.js'))
     const { parseCubeLut } = require(join(COMPILED_DIR, 'shared/lut.js'))
     const {
+      clampNormalizedCoord,
       cloneCreditConfig,
       computeMotionTitleTransform,
-      defaultCreditConfig
+      defaultCreditConfig,
+      resolveCreditPosition
     } = require(join(COMPILED_DIR, 'shared/credits.js'))
     const { computeSubtitleAnimationFrames } = require(join(COMPILED_DIR, 'shared/subtitles.js'))
     const { parseWhisperOjfJson } = require(join(COMPILED_DIR, 'main/asr/asr-parser.js'))
@@ -1487,6 +1489,35 @@ async function runAllTests() {
     assert.equal(trk.dy, -3)
     assert.ok(trk.confidence > 0.2)
     console.log(`[PASS] 25/${TOTAL_SUITES} Motion Tracking (Power Window Keyframe & 2B SAD Blok Eşleştirme)`)
+
+    // -------------------------------------------------------------------------
+    // 26) Serbest 2B Metin Konumlandırma & Geriye Dönük Uyumluluk
+    // -------------------------------------------------------------------------
+    const stdCredit = defaultCreditConfig('standard-text')
+    assert.equal(stdCredit.x, 0.5)
+    assert.equal(stdCredit.y, 0.5)
+    assert.equal(stdCredit.textAlign, 'center')
+
+    // Eski projelerde x/y tanımsız ise varsayılan olarak (0.5, 0.5) dönmeli
+    const legacyPos = resolveCreditPosition({ ...stdCredit, x: undefined, y: undefined })
+    assert.equal(legacyPos.x, 0.5)
+    assert.equal(legacyPos.y, 0.5)
+
+    // Sınır taşırma (bleed) koruması: [-0.2, 1.2]
+    assert.equal(clampNormalizedCoord(-0.8), -0.2)
+    assert.equal(clampNormalizedCoord(1.9), 1.2)
+    assert.equal(clampNormalizedCoord(Number.NaN, 0.5), 0.5)
+
+    // Birden fazla bağımsız metin kutusu kendi (x, y) koordinatlarını korumalı
+    const boxA = cloneCreditConfig({ ...stdCredit, title: 'Sol Üst', x: 0.18, y: 0.22, textAlign: 'left' })
+    const boxB = cloneCreditConfig({ ...stdCredit, title: 'Sağ Alt', x: 0.84, y: 0.81, textAlign: 'right' })
+    assert.equal(boxA.x, 0.18)
+    assert.equal(boxA.y, 0.22)
+    assert.equal(boxA.textAlign, 'left')
+    assert.equal(boxB.x, 0.84)
+    assert.equal(boxB.y, 0.81)
+    assert.equal(boxB.textAlign, 'right')
+    console.log(`[PASS] 26/${TOTAL_SUITES} Serbest 2B Metin Konumlandırma (Normalize X/Y, Sınır Koruması & Fallback)`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

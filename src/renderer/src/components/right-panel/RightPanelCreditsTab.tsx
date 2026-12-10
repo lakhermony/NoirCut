@@ -5,7 +5,9 @@ import {
   CINEMATIC_FONTS,
   CREDIT_FONT_CATEGORIES,
   FONT_MAP,
+  clampNormalizedCoord,
   isAsciiRecommendedFont,
+  resolveCreditPosition,
   type CreditConfig,
   type CreditFontCategory,
   type CreditTextAlign,
@@ -366,7 +368,13 @@ export function RightPanelCreditsTab({
                     <button
                       key={pos}
                       type="button"
-                      onClick={() => onCredit({ ...credit, textPosition: pos })}
+                      onClick={() =>
+                        onCredit({
+                          ...credit,
+                          textPosition: pos,
+                          y: pos === 'top' ? 0.14 : pos === 'bottom' ? 0.86 : 0.5
+                        })
+                      }
                       className={`rounded border py-1 text-[9.5px] font-medium transition ${
                         (credit.textPosition ?? 'center') === pos
                           ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--accent)]'
@@ -723,6 +731,82 @@ export function RightPanelCreditsTab({
             ))}
           </div>
         </div>
+        {credit.templateId !== 'rolling-credits' && (() => {
+          const pos2d = resolveCreditPosition(credit)
+          const xPct = Math.round(pos2d.x * 1000) / 10
+          const yPct = Math.round(pos2d.y * 1000) / 10
+          return (
+            <div className="space-y-2 rounded-2xl border border-white/[0.06] bg-black/25 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-semibold text-white/75">2B Konum (Monitör)</span>
+                <button
+                  type="button"
+                  data-testid="credit-center-btn"
+                  onClick={() => onCredit({ ...credit, x: 0.5, y: 0.5 })}
+                  className="rounded-full border border-white/15 bg-white/[0.05] px-2.5 py-0.5 text-[9px] font-semibold text-white/80 transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                >
+                  Merkezle
+                </button>
+              </div>
+              <div className="grid grid-cols-[1fr_54px] items-center gap-2">
+                <Slider
+                  label="Konum X (%)"
+                  testId="credit-pos-x-slider"
+                  value={Math.max(0, Math.min(100, xPct))}
+                  min={0}
+                  max={100}
+                  step={0.5}
+                  defaultValue={50}
+                  unit="%"
+                  onChange={(v) => onCredit({ ...credit, x: clampNormalizedCoord(v / 100, 0.5) })}
+                />
+                <input
+                  type="number"
+                  data-testid="credit-pos-x-input"
+                  min={-20}
+                  max={120}
+                  step={1}
+                  value={xPct}
+                  onChange={(e) => {
+                    const n = parseFloat(e.target.value)
+                    if (Number.isFinite(n)) {
+                      onCredit({ ...credit, x: clampNormalizedCoord(n / 100, 0.5) })
+                    }
+                  }}
+                  className="mt-3 rounded border border-white/15 bg-black/40 px-1.5 py-1 text-right font-mono text-[10px] text-white outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+              <div className="grid grid-cols-[1fr_54px] items-center gap-2">
+                <Slider
+                  label="Konum Y (%)"
+                  testId="credit-pos-y-slider"
+                  value={Math.max(0, Math.min(100, yPct))}
+                  min={0}
+                  max={100}
+                  step={0.5}
+                  defaultValue={50}
+                  unit="%"
+                  onChange={(v) => onCredit({ ...credit, y: clampNormalizedCoord(v / 100, 0.5) })}
+                />
+                <input
+                  type="number"
+                  data-testid="credit-pos-y-input"
+                  min={-20}
+                  max={120}
+                  step={1}
+                  value={yPct}
+                  onChange={(e) => {
+                    const n = parseFloat(e.target.value)
+                    if (Number.isFinite(n)) {
+                      onCredit({ ...credit, y: clampNormalizedCoord(n / 100, 0.5) })
+                    }
+                  }}
+                  className="mt-3 rounded border border-white/15 bg-black/40 px-1.5 py-1 text-right font-mono text-[10px] text-white outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+            </div>
+          )
+        })()}
         <Slider
           label="Toplam Akış Süresi"
           value={credit.duration}

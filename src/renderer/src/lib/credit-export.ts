@@ -1,6 +1,7 @@
 import {
   formatCreditText,
   resolveCreditFontCss,
+  resolveCreditPosition,
   type CreditConfig
 } from '../../../shared/credits'
 import { computeSubtitleAnimationFrames } from '../../../shared/subtitles'
@@ -152,6 +153,10 @@ export function renderCreditToPng(
   ctx.clearRect(0, 0, W, H)
   ctx.textBaseline = 'middle'
 
+  const pos2d = resolveCreditPosition(credit)
+  const anchorCx = pos2d.x * W
+  const anchorCy = pos2d.y * H
+
   if (
     credit.templateId === 'lower-third' ||
     credit.templateId === 'glass-lower-third' ||
@@ -163,8 +168,6 @@ export function renderCreditToPng(
     const subStr = formatCreditText(rawSubtitle, credit.autoAscii)
     const titleSize = Math.round(scaledFont * (isCallout ? 0.72 : 0.78))
     const subSize = Math.max(Math.round(14 * scale), Math.round(scaledFont * (isCallout ? 0.42 : 0.45)))
-    const boxX = Math.round(W * 0.06)
-    const boxY = H - Math.round((isCallout ? 170 : 150) * scale)
     const boxH = subStr.trim() ? titleSize + subSize + Math.round(36 * scale) : titleSize + Math.round(28 * scale)
 
     ctx.font = `700 ${titleSize}px ${fontFamily}`
@@ -172,7 +175,9 @@ export function renderCreditToPng(
     ctx.font = `400 ${subSize}px ${fontFamily}`
     const subW = ctx.measureText(subStr).width + subStr.length * scaledSpacing * 0.4
     const extraW = isCallout ? Math.round(92 * scale) : Math.round(56 * scale)
-    const boxW = Math.max(Math.round(240 * scale), Math.min(W - boxX * 2, Math.max(titleW, subW) + extraW))
+    const boxW = Math.max(Math.round(240 * scale), Math.min(W * 0.92, Math.max(titleW, subW) + extraW))
+    const boxX = Math.round(anchorCx - boxW / 2)
+    const boxY = Math.round(anchorCy - boxH / 2)
 
     ctx.fillStyle = isGlass || isCallout ? 'rgba(16, 17, 20, 0.82)' : 'rgba(0, 0, 0, 0.62)'
     ctx.beginPath()
@@ -233,10 +238,6 @@ export function renderCreditToPng(
 
   if (credit.templateId === 'standard-text') {
     const align = credit.textAlign ?? 'center'
-    const pos = credit.textPosition ?? 'center'
-    const padX = Math.round(80 * scale)
-    const padY = Math.round(72 * scale)
-    const xPos = align === 'left' ? padX : align === 'right' ? W - padX : W / 2
     const rawLines = formatCreditText(rawTitle, credit.autoAscii, credit.uppercase).split('\n')
     const lineHeight = Math.round(scaledFont * lineHeightMul)
     const subTextFormatted = formatCreditText(rawSubtitle, credit.autoAscii)
@@ -245,9 +246,29 @@ export function renderCreditToPng(
     const subLineHeight = Math.round(subSize * lineHeightMul)
     const blockHeight = rawLines.length * lineHeight + (subLines.length > 0 ? Math.round(12 * scale) + subLines.length * subLineHeight : 0)
 
-    let startY = H / 2 - blockHeight / 2 + lineHeight * 0.5
-    if (pos === 'top') startY = padY + lineHeight * 0.5
-    else if (pos === 'bottom') startY = H - padY - blockHeight + lineHeight * 0.5
+    ctx.font = `600 ${scaledFont}px ${fontFamily}`
+    const maxTitleW = Math.max(
+      1,
+      ...rawLines.map((ln) => ctx.measureText(ln).width + Math.max(0, ln.length - 1) * scaledSpacing)
+    )
+    ctx.font = `400 ${subSize}px ${fontFamily}`
+    const maxSubW =
+      subLines.length > 0
+        ? Math.max(
+            1,
+            ...subLines.map(
+              (ln) => ctx.measureText(ln).width + Math.max(0, ln.length - 1) * Math.max(0, scaledSpacing * 0.4)
+            )
+          )
+        : 0
+    const blockW = Math.max(maxTitleW, maxSubW)
+    const xPos =
+      align === 'left'
+        ? anchorCx - blockW / 2
+        : align === 'right'
+          ? anchorCx + blockW / 2
+          : anchorCx
+    const startY = anchorCy - blockHeight / 2 + lineHeight * 0.5
 
     ctx.fillStyle = credit.color
     applyTextShadow()
@@ -284,14 +305,14 @@ export function renderCreditToPng(
   ctx.fillStyle = credit.color
   applyTextShadow()
   ctx.font = `700 ${scaledFont}px ${fontFamily}`
-  const centerY = subRaw.trim() ? H / 2 - Math.round(18 * scale * lineHeightMul) : H / 2
-  drawSpacedText(ctx, mainTitle, W / 2, centerY, scaledSpacing, 'center', glowHex, neonBlur)
+  const centerY = subRaw.trim() ? anchorCy - Math.round(18 * scale * lineHeightMul) : anchorCy
+  drawSpacedText(ctx, mainTitle, anchorCx, centerY, scaledSpacing, 'center', glowHex, neonBlur)
 
   if (credit.templateId === 'chapter-card') {
     ctx.save()
     ctx.globalAlpha = 0.45
     const ruleW = Math.round(140 * scale)
-    ctx.fillRect(W / 2 - ruleW / 2, centerY + scaledFont * 0.52 * lineHeightMul + Math.round(8 * scale), ruleW, Math.max(2, Math.round(2 * scale)))
+    ctx.fillRect(anchorCx - ruleW / 2, centerY + scaledFont * 0.52 * lineHeightMul + Math.round(8 * scale), ruleW, Math.max(2, Math.round(2 * scale)))
     ctx.restore()
   }
 
@@ -308,7 +329,7 @@ export function renderCreditToPng(
     drawSpacedText(
       ctx,
       subText,
-      W / 2,
+      anchorCx,
       centerY + scaledFont * 0.5 * lineHeightMul + Math.round((credit.templateId === 'chapter-card' ? 32 : 24) * scale * lineHeightMul),
       Math.max(1, scaledSpacing * 0.5),
       'center',

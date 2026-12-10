@@ -3026,30 +3026,90 @@ export default function App() {
 
   const hasV2Clips = useMemo(() => clips.some((c) => isCreditClip(c)), [clips])
 
-  const monitorCreditOverlay = useMemo(() => {
-    if (activeV2Clip?.credit) {
-      return {
-        credit: activeV2Clip.credit,
-        localTime: player.time - activeV2Clip.start,
-        clipStart: activeV2Clip.start,
-        duration: activeV2Clip.duration,
-        isPreview: false
+  const monitorCreditOverlays = useMemo(() => {
+    const vLanesAsc = getOrderedVideoLanesAsc(lanes, clips)
+    const overlays: Array<{
+      clipId?: string
+      credit: CreditConfig
+      localTime: number
+      clipStart: number
+      duration: number
+      isPreview?: boolean
+    }> = []
+    for (const laneId of vLanesAsc) {
+      if (!isLaneAudible(lanes, laneId)) continue
+      const c = clipAt(clips, laneId, player.time)
+      if (c && isCreditClip(c) && c.credit) {
+        overlays.push({
+          clipId: c.id,
+          credit: c.credit,
+          localTime: player.time - c.start,
+          clipStart: c.start,
+          duration: c.duration,
+          isPreview: false
+        })
       }
     }
-    // Timeline'da V2 jenerik klibi varken veya oynatma sırasında klip bittikten sonra tekrar etme
+    if (overlays.length > 0) return overlays
     if (tab === 'CREDITS' && !hasV2Clips && !selectedV2Clip) {
       const dur = Math.max(0.5, activeCredit.duration)
-      if (player.time > dur) return null
-      return {
-        credit: activeCredit,
-        localTime: player.time,
-        clipStart: 0,
-        duration: dur,
-        isPreview: true
+      if (player.time <= dur) {
+        return [
+          {
+            credit: activeCredit,
+            localTime: player.time,
+            clipStart: 0,
+            duration: dur,
+            isPreview: true
+          }
+        ]
       }
     }
-    return null
-  }, [activeV2Clip, activeCredit, hasV2Clips, player.time, selectedV2Clip, tab])
+    return []
+  }, [activeCredit, clips, hasV2Clips, lanes, player.time, selectedV2Clip, tab])
+
+  const monitorCreditOverlay = monitorCreditOverlays[monitorCreditOverlays.length - 1] ?? null
+
+  const handleUpdateCreditPosition = useCallback(
+    (clipId: string | null, x: number, y: number) => {
+      if (clipId) {
+        setClips((cs) =>
+          cs.map((c) =>
+            c.id === clipId && c.credit
+              ? {
+                  ...c,
+                  credit: cloneCreditConfig({
+                    ...c.credit,
+                    x,
+                    y
+                  })
+                }
+              : c
+          )
+        )
+      } else {
+        setDraftCredit((prev) =>
+          cloneCreditConfig({
+            ...prev,
+            x,
+            y
+          })
+        )
+      }
+    },
+    []
+  )
+
+  const handleDoubleClickCreditEdit = useCallback(() => {
+    setTab('CREDITS')
+    requestAnimationFrame(() => {
+      const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+        '[data-testid="credit-title-input"], [data-testid="right-panel-credits"] textarea'
+      )
+      input?.focus()
+      input?.select?.()
+    })
+  }, [])
 
   return (
     <div className="relative flex h-full flex-col gap-3 p-3">
@@ -3358,6 +3418,11 @@ export default function App() {
               grade={activeGrade}
               activeLut={activeLut}
               creditOverlay={monitorCreditOverlay}
+              creditOverlays={monitorCreditOverlays}
+              selectedCreditClipId={selectedClipId}
+              onSelectCreditClip={setSelectedClipId}
+              onUpdateCreditPosition={handleUpdateCreditPosition}
+              onDoubleClickCreditEdit={handleDoubleClickCreditEdit}
               wbPickerActive={wbPickerActive}
               onPickWbRgb={handlePickWbRgb}
               onCancelWbPicker={() => setWbPickerActive(false)}

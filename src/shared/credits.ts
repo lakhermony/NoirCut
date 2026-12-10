@@ -125,6 +125,29 @@ export interface CreditConfig {
   uppercase?: boolean
   /** Motion Title giriş/çıkış animasyon stili */
   motionIn?: CreditMotionStyle
+  /** Normalize yatay konum (-0.2..1.2, varsayılan 0.5) */
+  x?: number
+  /** Normalize dikey konum (-0.2..1.2, varsayılan 0.5) */
+  y?: number
+}
+
+/** Normalize 2B metin koordinatını [-0.2, 1.2] aralığına sıkıştırır; tanımsızsa 0.5 döner. */
+export function clampNormalizedCoord(val: unknown, fallback = 0.5): number {
+  const n = typeof val === 'number' && Number.isFinite(val) ? val : fallback
+  return Number(Math.max(-0.2, Math.min(1.2, n)).toFixed(4))
+}
+
+/**
+ * Eski projelerle tam geriye dönük uyumlu normalize (x, y) koordinat çözücüsü.
+ * `x` veya `y` tanımsızsa varsayılan olarak (0.5, 0.5) döner.
+ */
+export function resolveCreditPosition(
+  c: Pick<CreditConfig, 'x' | 'y'>
+): { x: number; y: number } {
+  return {
+    x: clampNormalizedCoord(c.x, 0.5),
+    y: clampNormalizedCoord(c.y, 0.5)
+  }
 }
 
 export interface CreditTemplateMeta {
@@ -563,7 +586,9 @@ export function defaultCreditConfig(templateId: CreditTemplateId = 'noir-opening
         sfxVolume: 65,
         textAlign: 'center',
         textPosition: 'center',
-        uppercase: false
+        uppercase: false,
+        x: 0.5,
+        y: 0.5
       }
     case 'noir-opening':
     default:
@@ -590,6 +615,9 @@ export function defaultCreditConfig(templateId: CreditTemplateId = 'noir-opening
 export function cloneCreditConfig(c: CreditConfig): CreditConfig {
   return {
     ...c,
+    x: clampNormalizedCoord(c.x, 0.5),
+    y: clampNormalizedCoord(c.y, 0.5),
+    textAlign: c.textAlign ?? 'center',
     rows: c.rows.map((r) => ({ ...r })),
     customFont: c.customFont ? { ...c.customFont } : undefined
   }
