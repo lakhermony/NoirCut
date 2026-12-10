@@ -87,8 +87,8 @@ export default function NoirLauncher({
   const gpu = useMemo(() => detectWebGL2(), [])
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({
     state: 'idle',
-    currentVersion: appVersion || '1.0.10',
-    message: `NoirCut v${appVersion || '1.0.10'} — Güncellemeleri denetlemek için aşağıdaki butona tıklayın`
+    currentVersion: appVersion || '1.0.11',
+    message: `NoirCut v${appVersion || '1.0.11'} — Güncellemeleri denetlemek için aşağıdaki butona tıklayın`
   })
 
   useEffect(() => {
@@ -107,7 +107,7 @@ export default function NoirLauncher({
 
   if (!open) return null
 
-  const versionLabel = `v${updateStatus.currentVersion || appVersion || '1.0.10'} Studio`
+  const versionLabel = `v${updateStatus.currentVersion || appVersion || '1.0.11'} Studio`
   const ffmpegReady = engine && engine.source !== 'missing'
 
   const handleCheckUpdates = async () => {

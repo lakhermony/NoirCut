@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 24
+const TOTAL_SUITES = 25
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -53,6 +53,7 @@ async function runAllTests() {
         join(ROOT, 'src/shared/lut.ts'),
         join(ROOT, 'src/shared/noirfilm.ts'),
         join(ROOT, 'src/shared/beat-sync.ts'),
+        join(ROOT, 'src/shared/motion-track.ts'),
         join(ROOT, 'src/shared/credits.ts'),
         join(ROOT, 'src/shared/subtitles.ts'),
         join(ROOT, 'src/main/transcribe/transcribe-service.ts'),
@@ -103,9 +104,11 @@ async function runAllTests() {
       computeAutoDuckMultiplierAt,
       dbToGain,
       defaultAudioEffectsChain,
+      defaultClipMask,
       defaultLanes,
       defaultSubtitleStyle,
       effectiveAverageSpeedFactor,
+      evaluateClipMaskAt,
       evaluateClipSpeedAt,
       findStrictSnap,
       findStrictSnapForSpan,
@@ -151,6 +154,7 @@ async function runAllTests() {
       splitClipListAtTimes,
       splitEffectClipsAtTimes
     } = require(join(COMPILED_DIR, 'shared/beat-sync.js'))
+    const { findBestPatchOffset } = require(join(COMPILED_DIR, 'shared/motion-track.js'))
     const {
       buildClipMaskFilter,
       buildClipSpeedFilter,
@@ -1449,6 +1453,40 @@ async function runAllTests() {
     const mZoom = computeMotionTitleTransform('zoom', 0)
     assert.equal(mZoom.scale, 0.9)
     console.log(`[PASS] 24/${TOTAL_SUITES} Motion Titles (Glass Lower Third, Social Callout & Giriş/Çıkış Hareketi)`)
+
+    // 25. Motion Tracking (Power Window Mask Keyframe İnterpolasyonu & 2B SAD Blok Eşleştirme)
+    const trackedMask = {
+      ...defaultClipMask(),
+      enabled: true,
+      keyframes: [
+        { time: 0, x: 20, y: 30, w: 20, h: 20 },
+        { time: 2.0, x: 60, y: 50, w: 30, h: 20 }
+      ]
+    }
+    const midMask = evaluateClipMaskAt(trackedMask, 1.0)
+    assert.equal(midMask.x, 40)
+    assert.equal(midMask.y, 40)
+    assert.equal(midMask.w, 25)
+
+    // Sentetik 64x64 karede (+5, -3) piksel kayan parlak hedefi SAD ile takip et
+    const tw = 64
+    const th = 64
+    const prevBuf = new Uint8Array(tw * th).fill(20)
+    const nextBuf = new Uint8Array(tw * th).fill(20)
+    const paintBox = (buf, cx, cy) => {
+      for (let y = cy - 5; y <= cy + 5; y++) {
+        for (let x = cx - 5; x <= cx + 5; x++) {
+          buf[y * tw + x] = 220
+        }
+      }
+    }
+    paintBox(prevBuf, 28, 32)
+    paintBox(nextBuf, 33, 29)
+    const trk = findBestPatchOffset(prevBuf, nextBuf, tw, th, 28, 32, 12, 12, 10)
+    assert.equal(trk.dx, 5)
+    assert.equal(trk.dy, -3)
+    assert.ok(trk.confidence > 0.2)
+    console.log(`[PASS] 25/${TOTAL_SUITES} Motion Tracking (Power Window Keyframe & 2B SAD Blok Eşleştirme)`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

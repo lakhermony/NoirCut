@@ -1,16 +1,20 @@
 import { type ColorGrade } from '../../../shared/color'
 import type { CreditConfig } from '../../../shared/credits'
 import type { Lut3D } from '../../../shared/lut'
+import { maskKeyframesToTransformKeyframes } from '../../../shared/motion-track'
 import {
   MAX_DB,
   MIN_DB,
   NOIR_SOUNDSCAPE_PRESETS,
   defaultClipMask,
   defaultClipTransform,
+  evaluateClipMaskAt,
   evaluateClipTransformAt,
   findKeyframeAt,
   getParamKeyframes,
+  round3,
   type AudioFxPreset,
+  type ClipMaskKeyframe,
   type ClipTransform,
   type KeyframeEasing,
   type NoirSoundscapeId,
@@ -31,6 +35,8 @@ export default function RightPanel({
   time = 0,
   onSeek,
   onUpdateClip,
+  onTrackMask,
+  trackingMask = false,
   grade,
   activeClipName,
   onGrade,
@@ -54,6 +60,8 @@ export default function RightPanel({
   onSeek?: (t: number) => void
   onUpdateClip?: (id: string, patch: Partial<TimelineClip>) => void
   onFreezeFrame?: (clipId: string, localTime: number) => void
+  onTrackMask?: (clipId: string) => void
+  trackingMask?: boolean
   grade: ColorGrade
   activeClipName?: string | null
   onGrade: (g: ColorGrade) => void
@@ -670,9 +678,31 @@ export default function RightPanel({
             }
           >
             {(() => {
-              const m = activeClip?.mask ?? defaultClipMask()
-              const patchMask = (p: Partial<typeof m>) =>
-                patchClip({ mask: { ...m, ...p, enabled: p.enabled ?? true } })
+              const baseMask = activeClip?.mask ?? defaultClipMask()
+              const m = evaluateClipMaskAt(baseMask, localTime) ?? baseMask
+              const maskKfs = baseMask.keyframes ?? []
+              const patchMask = (p: Partial<typeof baseMask>) => {
+                const next = { ...baseMask, ...p, enabled: p.enabled ?? true }
+                if (maskKfs.length > 0 && (p.x !== undefined || p.y !== undefined || p.w !== undefined || p.h !== undefined)) {
+                  const tNow = round3(localTime)
+                  const filtered = maskKfs.filter((k) => Math.abs(k.time - tNow) >= 0.05)
+                  filtered.push({ time: tNow, x: next.x, y: next.y, w: next.w, h: next.h })
+                  next.keyframes = filtered.sort((a, b) => a.time - b.time)
+                }
+                patchClip({ mask: next })
+              }
+              const addMaskKeyframe = () => {
+                const tNow = round3(localTime)
+                const nextKfs: ClipMaskKeyframe[] = maskKfs.filter((k) => Math.abs(k.time - tNow) >= 0.05)
+                nextKfs.push({ time: tNow, x: m.x, y: m.y, w: m.w, h: m.h })
+                patchClip({
+                  mask: {
+                    ...baseMask,
+                    enabled: true,
+                    keyframes: nextKfs.sort((a, b) => a.time - b.time)
+                  }
+                })
+              }
               return (
                 <div className="space-y-2">
                   <div className="grid grid-cols-3 gap-1">
@@ -774,6 +804,59 @@ export default function RightPanel({
                         unit="%"
                         onChange={(h) => patchMask({ h })}
                       />
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          data-testid="mask-add-keyframe-btn"
+                          disabled={!activeClip}
+                          onClick={addMaskKeyframe}
+                          className="rounded-full border border-white/15 bg-white/[0.04] px-2.5 py-1 text-[9.5px] font-semibold text-white/80 transition hover:border-[var(--accent)] hover:text-white disabled:opacity-35"
+                        >
+                          + Maske Keyframe ({maskKfs.length})
+                        </button>
+                        {onTrackMask && (
+                          <button
+                            type="button"
+                            data-testid="mask-auto-track-btn"
+                            disabled={!activeClip || trackingMask}
+                            onClick={() => activeClip && onTrackMask(activeClip.id)}
+                            className="rounded-full border border-[var(--accent)]/50 bg-[var(--accent)]/15 px-2.5 py-1 text-[9.5px] font-bold text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] disabled:opacity-35"
+                          >
+                            {trackingMask ? 'Takip Ediliyor...' : 'Oto Takip (Track)'}
+                          </button>
+                        )}
+                        {maskKfs.length > 0 && (
+                          <>
+                            <button
+                              type="button"
+                              data-testid="mask-to-transform-btn"
+                              disabled={!activeClip}
+                              onClick={() => {
+                                if (!activeClip) return
+                                const existing = (activeClip.keyframes ?? []).filter(
+                                  (k) => k.param !== 'posX' && k.param !== 'posY'
+                                )
+                                const nextKfs = [
+                                  ...existing,
+                                  ...maskKeyframesToTransformKeyframes(maskKfs, baseTf.posX, baseTf.posY)
+                                ].sort((a, b) => a.time - b.time)
+                                patchClip({ keyframes: nextKfs })
+                              }}
+                              title="Takip edilen hareketi klibin/metnin Position X/Y keyframe'lerine aktar"
+                              className="rounded-full border border-white/15 bg-white/[0.04] px-2 py-1 text-[9px] text-white/80 hover:border-[var(--accent)] hover:text-white"
+                            >
+                              Pos X/Y Keyframe Üret
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => patchClip({ mask: { ...baseMask, keyframes: [] } })}
+                              className="rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[9px] text-rose-300 hover:bg-rose-500/20"
+                            >
+                              Temizle
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </>
                   )}
                 </div>

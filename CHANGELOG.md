@@ -4,6 +4,17 @@ NoirCut Studio projesindeki tüm önemli değişiklikler bu dosyada belgelenir.
 
 ---
 
+## [v1.0.11] — 2026-12-10
+
+### Yeni Özellikler
+- **Power Window & Nesne Takibi (Motion Tracking):**
+  - `ClipMaskKeyframe` ve `evaluateClipMaskAt` ile Power Window sansür/blur konumunun zaman içinde keyframe interpolasyonu (`Monitor.tsx` 60 FPS canlı takip).
+  - Çevrimdışı 2B luma SAD blok eşleştirme (`motion-track.ts`, `motion-tracker.ts`) ile **`Oto Takip (Track)`** ve **`Pos X/Y Keyframe Üret`** (`maskKeyframesToTransformKeyframes`).
+- **NoirLauncher Proje Şablonları (Tam Kanal, LUT & Ses Ayarı):**
+  - `Reels / Shorts (9:16)`, `Sinema Scope (2.39:1)` ve `YouTube Kurgu (16:9)` şablonları hazır `V1/V2/FX1/A1/A2` kanalları, temel LUT/renk, çözünürlük/FPS, Hormozi altyazı ve Auto-Ducking ayarlarıyla tek tıkla başlar.
+
+---
+
 ## [v1.0.10] — 2026-12-10
 
 ### Yeni Özellikler

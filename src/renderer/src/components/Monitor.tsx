@@ -9,6 +9,7 @@ import type { LaneMap } from '../../../shared/timeline'
 import type { CreditConfig } from '../../../shared/credits'
 import type { Lut3D } from '../../../shared/lut'
 import {
+  evaluateClipMaskAt,
   type SubtitleSegment,
   type SubtitleStyleConfig,
   type TimelineClip
@@ -227,6 +228,7 @@ export default function Monitor({
   const progressThumbRef = useRef<HTMLDivElement | null>(null)
   const beforeWrapRef = useRef<HTMLDivElement | null>(null)
   const afterWrapRef = useRef<HTMLDivElement | null>(null)
+  const maskOverlayRef = useRef<HTMLDivElement | null>(null)
   const overlayWrapRefs = useRef<Map<string, HTMLDivElement>>(new Map())
   const isImageMedia = media?.mediaKind === 'image'
   const isAudioMedia = media?.mediaKind === 'audio'
@@ -335,6 +337,15 @@ export default function Monitor({
         if (afterWrapRef.current) {
           afterWrapRef.current.style.transform = String(st.transform ?? '')
           afterWrapRef.current.style.opacity = String(st.opacity ?? 1)
+        }
+        if (maskOverlayRef.current && curClip.mask?.enabled && curClip.mask.mode !== 'vignette') {
+          const em = evaluateClipMaskAt(curClip.mask, Math.max(0, t - curClip.start))
+          if (em) {
+            maskOverlayRef.current.style.left = `${em.x - em.w / 2}%`
+            maskOverlayRef.current.style.top = `${em.y - em.h / 2}%`
+            maskOverlayRef.current.style.width = `${em.w}%`
+            maskOverlayRef.current.style.height = `${em.h}%`
+          }
         }
       }
       for (const layer of curOverlays) {
@@ -1417,7 +1428,10 @@ export default function Monitor({
 
           {/* Power Window / Blur / Mosaic / Vignette Canlı Maske Katmanı */}
           {activeClip?.mask?.enabled && (() => {
-            const m = activeClip.mask
+            const m = evaluateClipMaskAt(
+              activeClip.mask,
+              Math.max(0, (liveTimeRef.current ?? time) - activeClip.start)
+            ) ?? activeClip.mask
             if (m.mode === 'vignette') {
               const alpha = Math.min(0.88, (m.strength / 100) * 0.85)
               return (
@@ -1436,6 +1450,7 @@ export default function Monitor({
                 : Math.max(2, Math.round((m.strength / 100) * 24))
             return (
               <div
+                ref={maskOverlayRef}
                 data-testid="monitor-mask-overlay"
                 className="pointer-events-none absolute z-20 border border-dashed border-white/35"
                 style={{

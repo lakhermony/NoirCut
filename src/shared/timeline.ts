@@ -408,6 +408,14 @@ export function defaultSubtitleStyle(): SubtitleStyleConfig {
   }
 }
 
+export interface ClipMaskKeyframe {
+  time: number
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
 export interface ClipMask {
   enabled: boolean
   shape: 'ellipse' | 'rect'
@@ -419,6 +427,44 @@ export interface ClipMask {
   h: number
   feather: number
   strength: number
+  keyframes?: ClipMaskKeyframe[]
+}
+
+/**
+ * Verilen klip-içi zamanda (`localTime`) `ClipMask` konum ve boyutunu keyframe'lerden interpole eder.
+ */
+export function evaluateClipMaskAt(
+  mask: ClipMask | undefined,
+  localTime: number
+): ClipMask | undefined {
+  if (!mask) return undefined
+  const kfs = mask.keyframes
+  if (!kfs || kfs.length === 0) return mask
+  const sorted = kfs.slice().sort((a, b) => a.time - b.time)
+  if (localTime <= sorted[0].time) {
+    const f = sorted[0]
+    return { ...mask, x: f.x, y: f.y, w: f.w, h: f.h }
+  }
+  const last = sorted[sorted.length - 1]
+  if (localTime >= last.time) {
+    return { ...mask, x: last.x, y: last.y, w: last.w, h: last.h }
+  }
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i]
+    const b = sorted[i + 1]
+    if (localTime >= a.time && localTime <= b.time) {
+      const span = Math.max(1e-5, b.time - a.time)
+      const u = (localTime - a.time) / span
+      return {
+        ...mask,
+        x: round3(a.x + (b.x - a.x) * u),
+        y: round3(a.y + (b.y - a.y) * u),
+        w: round3(a.w + (b.w - a.w) * u),
+        h: round3(a.h + (b.h - a.h) * u)
+      }
+    }
+  }
+  return mask
 }
 
 export function defaultClipMask(): ClipMask {

@@ -26,6 +26,7 @@ import {
   clipEnd,
   clipEndExact,
   cloneKeyframes,
+  defaultClipMask,
   defaultClipTransform,
   defaultExportSettings,
   defaultLanes,
@@ -89,7 +90,8 @@ import RightPanel from './components/RightPanel'
 import SubtitlesWorkspace from './components/SubtitlesWorkspace'
 import Timeline from './components/Timeline'
 import { useMediaLibrary } from './hooks/useMediaLibrary'
-import { usePlayer } from './hooks/usePlayer'
+import { getPlayableUrl, usePlayer } from './hooks/usePlayer'
+import { trackVideoMaskRegion } from './lib/motion-tracker'
 import { renderCreditToPng, renderSubtitlesToPngOverlays } from './lib/credit-export'
 import { ensureCreditFontsReady } from './lib/custom-fonts'
 import {
@@ -209,7 +211,7 @@ export default function App() {
   const [statusToast, setStatusToast] = useState<string | null>(null)
   const [wbPickerActive, setWbPickerActive] = useState(false)
   const [showLauncher, setShowLauncher] = useState(true)
-  const [appVersion, setAppVersion] = useState('1.0.10')
+  const [appVersion, setAppVersion] = useState('1.0.11')
   const [recentProjects, setRecentProjects] = useState<RecentProjectEntry[]>(() => {
     try {
       const raw = window.localStorage.getItem('noircut.recentProjects.v1')
@@ -2526,9 +2528,50 @@ export default function App() {
     showToast('Yeni stüdyo kurgusu başlatıldı')
   }, [lib, player, showToast])
 
+  const [trackingMask, setTrackingMask] = useState(false)
+
+  const handleTrackClipMask = useCallback(
+    async (clipId: string) => {
+      if (trackingMask) return
+      const clip = stateSnapshotRef.current.clips.find((c) => c.id === clipId)
+      if (!clip) return
+      const media = lib.items.find((m) => m.id === clip.mediaId)
+      const url = media ? getPlayableUrl(media) : null
+      if (!url || media?.mediaKind === 'audio' || media?.mediaKind === 'image') {
+        showToast('Oto takip yalnızca video kliplerinde kullanılabilir')
+        return
+      }
+      const mask = clip.mask ?? defaultClipMask()
+      setTrackingMask(true)
+      try {
+        const keyframes = await trackVideoMaskRegion(url, clip, mask)
+        if (keyframes.length === 0) {
+          showToast('Takip verisi üretilemedi')
+          return
+        }
+        recordHistory('Power Window Oto Takip')
+        updateClip(clip.id, {
+          mask: { ...mask, enabled: true, keyframes }
+        })
+        showToast(`${keyframes.length} maske takip noktası (keyframe) oluşturuldu`)
+      } catch (err) {
+        showToast(`Takip hatası: ${err instanceof Error ? err.message : String(err)}`)
+      } finally {
+        setTrackingMask(false)
+      }
+    },
+    [lib.items, recordHistory, showToast, trackingMask, updateClip]
+  )
+
   const handleStartWithTemplate = useCallback(
     (templateId: ProjectTemplateId) => {
       handleStartFreshStudio()
+      setLanes({
+        ...defaultLanes(),
+        V2: { muted: false, solo: false },
+        FX1: { muted: false, solo: false },
+        A2: { muted: false, solo: false }
+      })
       if (templateId === 'reels-9-16') {
         setExportSettings((s) => ({
           ...s,
@@ -2538,7 +2581,8 @@ export default function App() {
           loudnessPreset: 'youtube'
         }))
         setSubtitleStyle((st) => ({ ...st, animation: 'hormozi' }))
-        showToast('Reels / Shorts (9:16 · 30 FPS) şablonu hazırlandı')
+        setAutoDucking(true)
+        showToast('Reels / Shorts (9:16 · V1/V2/FX1/A1/A2 · Hormozi) şablonu hazırlandı')
       } else if (templateId === 'cinema-239') {
         setExportSettings((s) => ({
           ...s,
@@ -2547,7 +2591,14 @@ export default function App() {
           aspectMask: '2.39:1',
           loudnessPreset: 'cinema'
         }))
-        showToast('Sinema Scope (2.39:1 · 24 FPS) şablonu hazırlandı')
+        setFallbackGrade((g) => ({
+          ...g,
+          lutId: BUILTIN_LUTS[0]?.id ?? null,
+          lutIntensity: 65,
+          contrast: 8
+        }))
+        setAutoDucking(false)
+        showToast('Sinema Scope (2.39:1 · 24 FPS · -24 LUFS + Sinema LUT) şablonu hazırlandı')
       } else {
         setExportSettings((s) => ({
           ...s,
@@ -2556,7 +2607,8 @@ export default function App() {
           aspectMask: 'none',
           loudnessPreset: 'youtube'
         }))
-        showToast('YouTube Kurgu (1080p60 · -14 LUFS) şablonu hazırlandı')
+        setAutoDucking(true)
+        showToast('YouTube Kurgu (1080p60 · V1/V2/A1/A2 · Auto-Ducking) şablonu hazırlandı')
       }
     },
     [handleStartFreshStudio, showToast]
@@ -3367,6 +3419,8 @@ export default function App() {
                 time={player.time}
                 onSeek={player.seek}
                 onUpdateClip={updateClip}
+                onTrackMask={(id) => void handleTrackClipMask(id)}
+                trackingMask={trackingMask}
                 grade={activeGrade}
                 activeClipName={targetGradeClip?.name ?? null}
                 onGrade={updateActiveGrade}
