@@ -7,6 +7,7 @@ import type { TranscribeProgress, TranscribeResult, TranscribeSegment } from '..
 
 export interface RunProcessOptions {
   signal?: AbortSignal
+  env?: NodeJS.ProcessEnv
   onStderr?: (chunk: string) => void
   onStdout?: (chunk: string) => void
 }
@@ -55,7 +56,8 @@ export function runProcess(
 
     const child = spawn(bin, args, {
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe'],
+      ...(options.env ? { env: options.env } : {})
     })
 
     let stdout = ''

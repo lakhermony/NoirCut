@@ -1,9 +1,9 @@
 import { app, BrowserWindow } from 'electron'
 import { spawnSync } from 'child_process'
-import { existsSync } from 'fs'
-import { mkdir, readFile, rm } from 'fs/promises'
+import { createWriteStream, existsSync } from 'fs'
+import { chmod, mkdir, readFile, rename, rm } from 'fs/promises'
 import { tmpdir } from 'os'
-import { join, resolve } from 'path'
+import { dirname, join, resolve } from 'path'
 import {
   MIN_DB,
   dbToGain,
@@ -37,9 +37,19 @@ function sendAsrProgress(win: BrowserWindow | null, progress: AsrProgress): void
   }
 }
 
+const WHISPER_CPP_RELEASE_TAG = 'b5907'
+
+export function getAsrBinDir(): string {
+  return join(app.getPath('userData'), 'bin', 'whisper')
+}
+
 export function resolveWhisperCliBinary(): string | null {
   const exeName = process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli'
+  const userBinDir = getAsrBinDir()
   const candidates = [
+    join(userBinDir, exeName),
+    join(userBinDir, 'Release', exeName),
+    join(userBinDir, 'whisper-bin-ubuntu-x64', exeName),
     join(process.resourcesPath, 'bin', exeName),
     join(process.resourcesPath, 'bin', process.platform === 'win32' ? 'win' : 'linux', exeName),
     resolve(app.getAppPath(), '..', 'bin', exeName),
@@ -58,6 +68,154 @@ export function resolveWhisperCliBinary(): string | null {
     }
   }
   return null
+}
+
+async function ensureWhisperCliBinary(
+  onProgress: (percent: number, message: string) => void,
+  signal: AbortSignal
+): Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }> {
+  const existing = resolveWhisperCliBinary()
+  if (existing) return { ok: true, path: existing }
+
+  if (process.arch !== 'x64' || (process.platform !== 'linux' && process.platform !== 'win32')) {
+    return {
+      ok: false,
+      error:
+        'whisper-cli ikilisi bulunamadı. Lütfen whisper.cpp (whisper-cli) ikilisini resources/bin/ klasörüne veya sistem PATH’ine ekleyin.'
+    }
+  }
+
+  const isWin = process.platform === 'win32'
+  const assetName = isWin ? 'whisper-bin-x64.zip' : 'whisper-bin-ubuntu-x64.tar.gz'
+  const url = `https://github.com/ggml-org/whisper.cpp/releases/download/${WHISPER_CPP_RELEASE_TAG}/${assetName}`
+
+  const binDir = getAsrBinDir()
+  await mkdir(binDir, { recursive: true })
+  const archivePath = join(binDir, assetName)
+  const partPath = `${archivePath}.part`
+
+  const cleanupArchive = async () => {
+    await rm(partPath, { force: true }).catch(() => {})
+    await rm(archivePath, { force: true }).catch(() => {})
+  }
+
+  await cleanupArchive()
+
+  try {
+    onProgress(0, 'Whisper.cpp motoru (whisper-cli) indiriliyor (~10 MB)…')
+    const res = await fetch(url, { signal, redirect: 'follow' })
+    if (!res.ok || !res.body) {
+      await cleanupArchive()
+      return {
+        ok: false,
+        error: `whisper-cli indirilemedi (HTTP ${res.status}). İnternet bağlantınızı kontrol edin veya ikiliyi PATH'e ekleyin.`
+      }
+    }
+
+    const totalBytes = Number(res.headers.get('content-length') || 0)
+    let receivedBytes = 0
+    let lastReportedPct = -1
+
+    const ws = createWriteStream(partPath)
+    const reader = res.body.getReader()
+    try {
+      while (true) {
+        if (signal.aborted) {
+          throw new DOMException('İptal edildi', 'AbortError')
+        }
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value) {
+          receivedBytes += value.byteLength
+          await new Promise<void>((resolveWrite, rejectWrite) => {
+            ws.write(Buffer.from(value), (err) => (err ? rejectWrite(err) : resolveWrite()))
+          })
+          if (totalBytes > 0) {
+            const pct = Math.min(95, Math.round((receivedBytes / totalBytes) * 95))
+            if (pct !== lastReportedPct) {
+              lastReportedPct = pct
+              onProgress(pct, `Whisper.cpp motoru indiriliyor… (%${pct})`)
+            }
+          }
+        }
+      }
+      await new Promise<void>((resolveEnd, rejectEnd) => {
+        ws.end((err?: Error | null) => (err ? rejectEnd(err) : resolveEnd()))
+      })
+    } catch (err) {
+      ws.destroy()
+      await cleanupArchive()
+      if ((err as Error)?.name === 'AbortError' || signal.aborted) {
+        return { ok: false, canceled: true }
+      }
+      throw err
+    }
+
+    await rename(partPath, archivePath)
+    onProgress(96, 'Whisper.cpp motoru çıkarılıyor…')
+
+    if (isWin) {
+      const ext = spawnSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${binDir.replace(/'/g, "''")}' -Force`
+        ],
+        { encoding: 'utf8', windowsHide: true }
+      )
+      if (ext.status !== 0) {
+        // Fallback: Windows 10/11 built-in bsdtar
+        const tarRes = spawnSync('tar', ['-xf', archivePath, '-C', binDir], {
+          encoding: 'utf8',
+          windowsHide: true
+        })
+        if (tarRes.status !== 0) {
+          await cleanupArchive()
+          return {
+            ok: false,
+            error: `whisper-cli arşivi açılamadı: ${ext.stderr || tarRes.stderr || 'bilinmeyen hata'}`
+          }
+        }
+      }
+    } else {
+      const tarRes = spawnSync('tar', ['-xzf', archivePath, '--strip-components=1', '-C', binDir], {
+        encoding: 'utf8',
+        windowsHide: true
+      })
+      if (tarRes.status !== 0) {
+        await cleanupArchive()
+        return {
+          ok: false,
+          error: `whisper-cli arşivi açılamadı: ${tarRes.stderr || 'tar hatası'}`
+        }
+      }
+    }
+
+    await rm(archivePath, { force: true }).catch(() => {})
+    const installedPath = resolveWhisperCliBinary()
+    if (!installedPath) {
+      return {
+        ok: false,
+        error: 'whisper-cli arşivden çıkarıldı ancak çalıştırılabilir ikili bulunamadı.'
+      }
+    }
+    if (!isWin) {
+      await chmod(installedPath, 0o755).catch(() => {})
+    }
+    onProgress(100, 'Whisper.cpp motoru hazır.')
+    return { ok: true, path: installedPath }
+  } catch (err) {
+    await cleanupArchive()
+    if ((err as Error)?.name === 'AbortError' || signal.aborted) {
+      return { ok: false, canceled: true }
+    }
+    return {
+      ok: false,
+      error: `whisper-cli kurulumu başarısız: ${err instanceof Error ? err.message : String(err)}`
+    }
+  }
 }
 
 async function mixdownTimelineAudioToWav(
@@ -221,21 +379,25 @@ export async function generateTimelineSubtitles(
     return { ok: false, error: 'Zaten devam eden bir otomatik altyazı işlemi var.' }
   }
 
-  const whisperBin = resolveWhisperCliBinary()
-  if (!whisperBin) {
-    return {
-      ok: false,
-      binaryMissing: true,
-      error:
-        'whisper-cli ikilisi bulunamadı. Lütfen whisper.cpp (whisper-cli) ikilisini resources/bin/ klasörüne veya sistem PATH’ine ekleyin.'
-    }
-  }
-
   const ac = new AbortController()
   activeAsrAbort = ac
   const tempDir = join(tmpdir(), `noircut-asr-${process.pid}-${Date.now()}`)
 
   try {
+    const binCheck = await ensureWhisperCliBinary(
+      (percent, message) => sendAsrProgress(win, { stage: 'downloading', percent, message }),
+      ac.signal
+    )
+    if (!binCheck.ok || !binCheck.path) {
+      return {
+        ok: false,
+        canceled: binCheck.canceled,
+        binaryMissing: !binCheck.canceled,
+        error: binCheck.error
+      }
+    }
+    const whisperBin = binCheck.path
+
     await mkdir(tempDir, { recursive: true })
     const wavPath = join(tempDir, 'temp_asr.wav')
     const outPrefix = join(tempDir, 'asr_out')
@@ -283,6 +445,16 @@ export async function generateTimelineSubtitles(
     const langArg = req.language && req.language !== 'auto' ? req.language.split('-')[0] : 'auto'
     const maxLen = Math.max(12, Math.min(80, Math.round(req.maxLineChars || 42)))
 
+    const whisperEnv =
+      process.platform === 'linux'
+        ? {
+            ...process.env,
+            LD_LIBRARY_PATH: [dirname(whisperBin), process.env.LD_LIBRARY_PATH]
+              .filter(Boolean)
+              .join(':')
+          }
+        : undefined
+
     const wRes = await runProcess(
       whisperBin,
       [
@@ -302,6 +474,7 @@ export async function generateTimelineSubtitles(
       ],
       {
         signal: ac.signal,
+        env: whisperEnv,
         onStderr: (chunk) => {
           const pctMatch = chunk.match(/progress\s*=\s*(\d{1,3})%/i)
           if (pctMatch) {
