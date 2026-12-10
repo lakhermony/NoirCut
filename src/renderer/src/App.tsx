@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  estimateBpmFromTimestamps,
+  splitClipListAtTimes,
+  splitEffectClipsAtTimes
+} from '../../shared/beat-sync'
+import {
   cloneColorGrade,
   computeAutoWhiteBalance,
   computeWhiteBalanceFromRgb,
@@ -79,7 +84,7 @@ import {
 } from '../../shared/effects'
 import LeftPanel from './components/LeftPanel'
 import Monitor from './components/Monitor'
-import NoirLauncher from './components/NoirLauncher'
+import NoirLauncher, { type ProjectTemplateId } from './components/NoirLauncher'
 import RightPanel from './components/RightPanel'
 import SubtitlesWorkspace from './components/SubtitlesWorkspace'
 import Timeline from './components/Timeline'
@@ -204,7 +209,7 @@ export default function App() {
   const [statusToast, setStatusToast] = useState<string | null>(null)
   const [wbPickerActive, setWbPickerActive] = useState(false)
   const [showLauncher, setShowLauncher] = useState(true)
-  const [appVersion, setAppVersion] = useState('1.0.9')
+  const [appVersion, setAppVersion] = useState('1.0.10')
   const [recentProjects, setRecentProjects] = useState<RecentProjectEntry[]>(() => {
     try {
       const raw = window.localStorage.getItem('noircut.recentProjects.v1')
@@ -1830,8 +1835,11 @@ export default function App() {
           kind
         }))
         setMarkers((ms) => [...ms, ...added].sort((a, b) => a.time - b.time))
+        const bpmEst = kind === 'audio-transient' ? estimateBpmFromTimestamps(mapped) : null
         showToast(
-          `${added.length} ${kind === 'scene-cut' ? 'sahne kesimi' : 'ses transient'} işaretçisi eklendi`
+          `${added.length} ${kind === 'scene-cut' ? 'sahne kesimi' : 'ses transient'} işaretçisi eklendi${
+            bpmEst ? ` (~${bpmEst.bpm} BPM)` : ''
+          }`
         )
       } finally {
         setAnalyzingMarkers(false)
@@ -1839,6 +1847,90 @@ export default function App() {
     },
     [analyzingMarkers, recordHistory, showToast, targetEditClip]
   )
+
+  const audioTransientTimes = useMemo(
+    () =>
+      markers
+        .filter((m) => m.kind === 'audio-transient')
+        .map((m) => m.time)
+        .sort((a, b) => a - b),
+    [markers]
+  )
+
+  const detectedBpm = useMemo(
+    () => estimateBpmFromTimestamps(audioTransientTimes)?.bpm ?? null,
+    [audioTransientTimes]
+  )
+
+  const handleBeatSyncSplit = useCallback(() => {
+    if (audioTransientTimes.length === 0) {
+      showToast('Önce "Ses Transient" ile ritim noktalarını algılayın')
+      return
+    }
+    const snap = stateSnapshotRef.current
+    const lockedLanes: Record<string, boolean> = {}
+    for (const [k, v] of Object.entries(snap.lanes)) {
+      if (v?.locked) lockedLanes[k] = true
+    }
+
+    if (selectedEffectClipId) {
+      const targetIds = new Set([selectedEffectClipId])
+      const res = splitEffectClipsAtTimes(
+        effectClips,
+        targetIds,
+        audioTransientTimes,
+        () => `fxc_${nextId.current++}`
+      )
+      if (res.splitCount === 0) {
+        showToast('Seçili FX bloğunun içinde bölünecek ritim noktası yok')
+        return
+      }
+      recordHistory('Beat Sync FX Bölme')
+      setEffectClips(res.effectClips)
+      showToast(
+        `${res.splitCount} FX ritim kesimi uygulandı${detectedBpm ? ` (${detectedBpm} BPM)` : ''}`
+      )
+      return
+    }
+
+    const chosenIds = new Set<string>(
+      snap.selectedClipIds.length > 0
+        ? snap.selectedClipIds
+        : snap.selectedClipId
+          ? [snap.selectedClipId]
+          : snap.clips.filter((c) => c.lane === 'V1').map((c) => c.id)
+    )
+    // Bağlı A/V veya grup eşlerini de dahil et
+    for (const c of snap.clips) {
+      if (!chosenIds.has(c.id)) continue
+      for (const other of snap.clips) {
+        if (
+          other.id === c.linkedClipId ||
+          other.linkedClipId === c.id ||
+          (c.groupId && other.groupId === c.groupId)
+        ) {
+          chosenIds.add(other.id)
+        }
+      }
+    }
+
+    const res = splitClipListAtTimes(
+      snap.clips,
+      chosenIds,
+      audioTransientTimes,
+      lockedLanes,
+      () => `clip-${nextId.current++}`
+    )
+    if (res.splitCount === 0) {
+      showToast('Seçili kliplerin içinde bölünecek ritim noktası yok')
+      return
+    }
+    recordHistory('Beat Sync Ritim Kesimi')
+    setClips(res.clips)
+    showToast(
+      `${res.splitCount} ritim kesimi uygulandı${detectedBpm ? ` (${detectedBpm} BPM)` : ''}`
+    )
+  }, [audioTransientTimes, detectedBpm, effectClips, recordHistory, selectedEffectClipId, showToast])
 
   const handleUpdateMarker = useCallback(
     (id: string, patch: Partial<CaseMarker>) => {
@@ -2434,6 +2526,42 @@ export default function App() {
     showToast('Yeni stüdyo kurgusu başlatıldı')
   }, [lib, player, showToast])
 
+  const handleStartWithTemplate = useCallback(
+    (templateId: ProjectTemplateId) => {
+      handleStartFreshStudio()
+      if (templateId === 'reels-9-16') {
+        setExportSettings((s) => ({
+          ...s,
+          resolution: 'vertical',
+          fps: 30,
+          aspectMask: '9:16',
+          loudnessPreset: 'youtube'
+        }))
+        setSubtitleStyle((st) => ({ ...st, animation: 'hormozi' }))
+        showToast('Reels / Shorts (9:16 · 30 FPS) şablonu hazırlandı')
+      } else if (templateId === 'cinema-239') {
+        setExportSettings((s) => ({
+          ...s,
+          resolution: '1080p',
+          fps: 24,
+          aspectMask: '2.39:1',
+          loudnessPreset: 'cinema'
+        }))
+        showToast('Sinema Scope (2.39:1 · 24 FPS) şablonu hazırlandı')
+      } else {
+        setExportSettings((s) => ({
+          ...s,
+          resolution: '1080p',
+          fps: 60,
+          aspectMask: 'none',
+          loudnessPreset: 'youtube'
+        }))
+        showToast('YouTube Kurgu (1080p60 · -14 LUFS) şablonu hazırlandı')
+      }
+    },
+    [handleStartFreshStudio, showToast]
+  )
+
   const buildCreditOverlays = useCallback(
     async (resKey: ExportSettings['resolution']) => {
       const creditList = clips
@@ -2898,6 +3026,7 @@ export default function App() {
         hasActiveWork={clips.length > 0 || lib.items.length > 0}
         onEnterStudio={() => setShowLauncher(false)}
         onStartFreshStudio={handleStartFreshStudio}
+        onStartWithTemplate={handleStartWithTemplate}
         onOpenProjectDialog={handleLoadProject}
         onOpenRecentProject={handleOpenRecentProject}
         autosaveStatus={autosaveStatus}
@@ -3300,6 +3429,9 @@ export default function App() {
             onAddMarkerAtPlayhead={handleAddMarkerAtPlayhead}
             onDetectScenes={() => void handleDetectMarkers('scene-cut')}
             onDetectTransients={() => void handleDetectMarkers('audio-transient')}
+            onBeatSyncSplit={handleBeatSyncSplit}
+            audioTransientCount={audioTransientTimes.length}
+            detectedBpm={detectedBpm}
             analyzingMarkers={analyzingMarkers}
             onSelectMarker={setActiveMarkerId}
             onUpdateMarker={handleUpdateMarker}

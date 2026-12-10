@@ -137,6 +137,9 @@ export default function AudioWorkspace({
 
   const laneMeters = mixerLanes.map((lid) => ({ laneId: lid, ...computeLaneLevelPct(lid) }))
   const liveMasterAnalyserDb = playing ? noirAudioEngine.readMasterPeakDb() : null
+  const spectrumBars =
+    (playing ? noirAudioEngine.readMasterSpectrum(24) : null) ??
+    Array.from({ length: 24 }, () => 0.05)
   const masterPeakDb =
     liveMasterAnalyserDb !== null && liveMasterAnalyserDb > -59
       ? Number(liveMasterAnalyserDb.toFixed(1))
@@ -284,6 +287,29 @@ export default function AudioWorkspace({
                     'linear-gradient(90deg, var(--accent) 0%, var(--accent-hover) 75%, #F59E0B 90%, #EF4444 100%)'
                 }}
               />
+            </div>
+            {/* Canlı Master FFT Spektrum Analizörü */}
+            <div
+              data-testid="master-fft-spectrum"
+              title="Canlı Master Bus FFT Frekans Spektrumu (Bas → Tiz)"
+              className="mb-2 flex h-8 items-end gap-[2px] rounded-lg border border-white/[0.05] bg-black/35 px-1.5 py-1"
+            >
+              {spectrumBars.map((val, idx) => (
+                <div
+                  key={idx}
+                  className="flex-1 rounded-t-sm transition-all duration-75"
+                  style={{
+                    height: `${Math.round(val * 100)}%`,
+                    background:
+                      val > 0.85
+                        ? '#EF4444'
+                        : val > 0.65
+                          ? '#F59E0B'
+                          : 'var(--accent)',
+                    opacity: playing ? 0.92 : 0.25
+                  }}
+                />
+              ))}
             </div>
             <input
               data-testid="master-gain-slider"
@@ -470,6 +496,74 @@ export default function AudioWorkspace({
             </div>
 
             <div>
+              <div className="mb-1.5 text-[10px] text-white/65">
+                Vokal &amp; Stüdyo DSP Profilleri (EQ + Dinamik)
+              </div>
+              <div className="mb-2.5 grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    [
+                      'Podcast Vokal',
+                      'Net diyalog + Comp',
+                      {
+                        eqLowDb: -2,
+                        eqMidDb: 3.5,
+                        eqHighDb: 2.5,
+                        compressorEnabled: true,
+                        compressorThresholdDb: -20,
+                        compressorRatio: 4,
+                        limiterEnabled: true,
+                        limiterCeilingDb: -1,
+                        reverbMix: 0,
+                        noiseReduction: true
+                      }
+                    ],
+                    [
+                      'Sinematik Ses',
+                      'Derin bas + hafif yankı',
+                      {
+                        eqLowDb: 4,
+                        eqMidDb: -1,
+                        eqHighDb: 2,
+                        compressorEnabled: true,
+                        compressorThresholdDb: -18,
+                        compressorRatio: 3,
+                        limiterEnabled: true,
+                        limiterCeilingDb: -1.5,
+                        reverbMix: 14,
+                        noiseReduction: false
+                      }
+                    ],
+                    [
+                      'Yumuşak De-Ess',
+                      'Tiz sibilansı yumuşat',
+                      {
+                        eqLowDb: 0,
+                        eqMidDb: 1.5,
+                        eqHighDb: -4.5,
+                        compressorEnabled: true,
+                        compressorThresholdDb: -22,
+                        compressorRatio: 3.5,
+                        limiterEnabled: true,
+                        limiterCeilingDb: -1,
+                        reverbMix: 0,
+                        noiseReduction: true
+                      }
+                    ]
+                  ] as Array<[string, string, AudioEffectsChain]>
+                ).map(([label, desc, presetFx]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    disabled={!activeClip}
+                    onClick={() => patchClip({ audioEffects: presetFx })}
+                    className="rounded-xl border border-[color:var(--border-subtle)] bg-[var(--bg-panel)] p-2 text-left text-white/80 transition duration-150 hover:border-[var(--accent)] hover:text-white disabled:opacity-35"
+                  >
+                    <div className="text-[10px] font-semibold">{label}</div>
+                    <div className="mt-0.5 text-[8.5px] text-white/45">{desc}</div>
+                  </button>
+                ))}
+              </div>
               <div className="mb-1.5 text-[10px] text-white/65">Ses Efekt Ön Ayarı (Audio FX)</div>
               <div className="grid grid-cols-3 gap-1.5">
                 {(

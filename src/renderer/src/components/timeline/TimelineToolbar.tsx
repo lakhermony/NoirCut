@@ -37,6 +37,9 @@ export interface TimelineToolbarProps {
   onAddMarkerAtPlayhead?: () => void
   onDetectScenes?: () => void
   onDetectTransients?: () => void
+  onBeatSyncSplit?: () => void
+  audioTransientCount?: number
+  detectedBpm?: number | null
   analyzingMarkers?: boolean
   markersCount: number
   onStepMarker?: (dir: -1 | 1) => void
@@ -85,6 +88,9 @@ export function TimelineToolbar({
   onAddMarkerAtPlayhead,
   onDetectScenes,
   onDetectTransients,
+  onBeatSyncSplit,
+  audioTransientCount = 0,
+  detectedBpm = null,
   analyzingMarkers = false,
   markersCount,
   onStepMarker,
@@ -389,6 +395,18 @@ export function TimelineToolbar({
               className="rounded-full px-2 py-0.5 font-mono text-[9px] font-semibold text-cyan-300/85 transition hover:bg-cyan-500/15 hover:text-cyan-200 disabled:opacity-30"
             >
               Ses Transient
+            </button>
+          )}
+          {onBeatSyncSplit && audioTransientCount > 0 && (
+            <button
+              type="button"
+              data-testid="beat-sync-split-btn"
+              onClick={onBeatSyncSplit}
+              disabled={clipsCount === 0}
+              title={`Algılanan ${audioTransientCount} ritim işaretçisinden seçili klibi veya V1'i böl${detectedBpm ? ` (${detectedBpm} BPM)` : ''}`}
+              className="rounded-full border border-cyan-400/35 bg-cyan-500/15 px-2 py-0.5 font-mono text-[9px] font-semibold text-cyan-200 transition hover:bg-cyan-400/25 disabled:opacity-30"
+            >
+              Beat Kes{detectedBpm ? ` · ${detectedBpm} BPM` : ''}
             </button>
           )}
           {markersCount > 0 && onStepMarker && (

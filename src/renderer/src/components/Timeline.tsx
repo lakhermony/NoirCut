@@ -70,6 +70,9 @@ export default function Timeline({
   onAddMarkerAtPlayhead,
   onDetectScenes,
   onDetectTransients,
+  onBeatSyncSplit,
+  audioTransientCount = 0,
+  detectedBpm = null,
   analyzingMarkers = false,
   onUpdateMarker,
   onDeleteMarker,
@@ -147,6 +150,9 @@ export default function Timeline({
   onAddMarkerAtPlayhead?: () => void
   onDetectScenes?: () => void
   onDetectTransients?: () => void
+  onBeatSyncSplit?: () => void
+  audioTransientCount?: number
+  detectedBpm?: number | null
   analyzingMarkers?: boolean
   onUpdateMarker?: (id: string, patch: Partial<CaseMarker>) => void
   onDeleteMarker?: (id: string) => void
@@ -1202,6 +1208,9 @@ export default function Timeline({
         onAddMarkerAtPlayhead={onAddMarkerAtPlayhead}
         onDetectScenes={onDetectScenes}
         onDetectTransients={onDetectTransients}
+        onBeatSyncSplit={onBeatSyncSplit}
+        audioTransientCount={audioTransientCount}
+        detectedBpm={detectedBpm}
         analyzingMarkers={analyzingMarkers}
         markersCount={markers.length}
         onStepMarker={onStepMarker}

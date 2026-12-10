@@ -6,8 +6,12 @@ export type CreditTemplateId =
   | 'rolling-credits'
   | 'noir-opening'
   | 'lower-third'
+  | 'glass-lower-third'
+  | 'social-callout'
   | 'chapter-card'
   | 'standard-text'
+
+export type CreditMotionStyle = 'fade' | 'slide-left' | 'slide-up' | 'zoom'
 
 export interface CreditRow {
   id: string
@@ -119,6 +123,8 @@ export interface CreditConfig {
   textPosition?: CreditTextPosition
   /** Serbest Metin tümü büyük harf */
   uppercase?: boolean
+  /** Motion Title giriş/çıkış animasyon stili */
+  motionIn?: CreditMotionStyle
 }
 
 export interface CreditTemplateMeta {
@@ -146,6 +152,18 @@ export const CREDIT_TEMPLATES: CreditTemplateMeta[] = [
     name: 'Minimalist Lower Third',
     description: 'Sahne alt köşesinde beliren isim ve unvan bandı',
     badge: 'ALT BANT'
+  },
+  {
+    id: 'glass-lower-third',
+    name: 'Cinema Glass Lower Third',
+    description: 'Koyu cam panel ve NoirCut Lime vurgulu modern alt bant',
+    badge: 'MOTION'
+  },
+  {
+    id: 'social-callout',
+    name: 'Social / Reels Callout',
+    description: 'Sosyal medya etiketi, kanal veya bilgi vurgusu kartı',
+    badge: 'CALLOUT'
   },
   {
     id: 'chapter-card',
@@ -470,6 +488,44 @@ export function defaultCreditConfig(templateId: CreditTemplateId = 'noir-opening
         sfxEnabled: true,
         sfxVolume: 65
       }
+    case 'glass-lower-third':
+      return {
+        templateId,
+        title: 'MEHMET ALİ',
+        subtitle: 'Yönetmen · NoirCut Studio',
+        rows: baseRows,
+        font: 'inter',
+        fontSize: 32,
+        letterSpacing: 1.5,
+        lineHeight: 1.2,
+        textShadow: 28,
+        color: '#F1F2EE',
+        duration: 4.5,
+        typewriter: false,
+        filmWeave: false,
+        sfxEnabled: false,
+        sfxVolume: 65,
+        motionIn: 'slide-left'
+      }
+    case 'social-callout':
+      return {
+        templateId,
+        title: '@NOIRCUT.STUDIO',
+        subtitle: 'Yeni bölüm yayında · 4K Sinema',
+        rows: baseRows,
+        font: 'montserrat',
+        fontSize: 28,
+        letterSpacing: 1.5,
+        lineHeight: 1.2,
+        textShadow: 25,
+        color: '#FFFFFF',
+        duration: 4,
+        typewriter: false,
+        filmWeave: false,
+        sfxEnabled: false,
+        sfxVolume: 65,
+        motionIn: 'slide-up'
+      }
     case 'chapter-card':
       return {
         templateId,
@@ -573,4 +629,27 @@ export function computeRollingCreditOffsetPx(
   const frameIndex = Math.max(0, Math.min(totalFrames, Math.round(localTime * safeFps)))
   const pixelsPerFrame = Math.max(1, Math.round(totalDistancePx / totalFrames))
   return Math.round(frameIndex * pixelsPerFrame)
+}
+
+/**
+ * Motion Title (Lower Third / Callout / Başlık) için yumuşak giriş-çıkış dönüşümü hesaplar.
+ */
+export function computeMotionTitleTransform(
+  motion: CreditMotionStyle | undefined,
+  progress01: number
+): { opacity: number; translateX: number; translateY: number; scale: number } {
+  const p = Math.max(0, Math.min(1, progress01))
+  const inEnd = 0.18
+  const outStart = 0.82
+  const rawEnv =
+    p < inEnd ? p / inEnd : p > outStart ? (1 - p) / (1 - outStart) : 1
+  const eased = rawEnv * rawEnv * (3 - 2 * rawEnv)
+  const inv = 1 - eased
+  const m = motion ?? 'fade'
+  return {
+    opacity: eased,
+    translateX: m === 'slide-left' ? (-28 * inv || 0) : 0,
+    translateY: m === 'slide-up' ? (24 * inv || 0) : 0,
+    scale: m === 'zoom' ? 0.9 + 0.1 * eased : 1
+  }
 }

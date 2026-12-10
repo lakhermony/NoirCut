@@ -152,33 +152,60 @@ export function renderCreditToPng(
   ctx.clearRect(0, 0, W, H)
   ctx.textBaseline = 'middle'
 
-  if (credit.templateId === 'lower-third') {
-    const titleStr = formatCreditText(rawTitle, credit.autoAscii, true)
+  if (
+    credit.templateId === 'lower-third' ||
+    credit.templateId === 'glass-lower-third' ||
+    credit.templateId === 'social-callout'
+  ) {
+    const isGlass = credit.templateId === 'glass-lower-third'
+    const isCallout = credit.templateId === 'social-callout'
+    const titleStr = formatCreditText(rawTitle, credit.autoAscii, !isGlass && !isCallout)
     const subStr = formatCreditText(rawSubtitle, credit.autoAscii)
-    const titleSize = Math.round(scaledFont * 0.78)
-    const subSize = Math.max(Math.round(14 * scale), Math.round(scaledFont * 0.45))
+    const titleSize = Math.round(scaledFont * (isCallout ? 0.72 : 0.78))
+    const subSize = Math.max(Math.round(14 * scale), Math.round(scaledFont * (isCallout ? 0.42 : 0.45)))
     const boxX = Math.round(W * 0.06)
-    const boxY = H - Math.round(150 * scale)
+    const boxY = H - Math.round((isCallout ? 170 : 150) * scale)
     const boxH = subStr.trim() ? titleSize + subSize + Math.round(36 * scale) : titleSize + Math.round(28 * scale)
 
     ctx.font = `700 ${titleSize}px ${fontFamily}`
     const titleW = ctx.measureText(titleStr).width + titleStr.length * scaledSpacing
     ctx.font = `400 ${subSize}px ${fontFamily}`
     const subW = ctx.measureText(subStr).width + subStr.length * scaledSpacing * 0.4
-    const boxW = Math.max(Math.round(240 * scale), Math.min(W - boxX * 2, Math.max(titleW, subW) + Math.round(56 * scale)))
+    const extraW = isCallout ? Math.round(92 * scale) : Math.round(56 * scale)
+    const boxW = Math.max(Math.round(240 * scale), Math.min(W - boxX * 2, Math.max(titleW, subW) + extraW))
 
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.62)'
-    ctx.fillRect(boxX, boxY, boxW, boxH)
-    ctx.fillStyle = '#F5A623'
-    ctx.fillRect(boxX, boxY, Math.max(4, Math.round(5 * scale)), boxH)
+    ctx.fillStyle = isGlass || isCallout ? 'rgba(16, 17, 20, 0.82)' : 'rgba(0, 0, 0, 0.62)'
+    ctx.beginPath()
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(boxX, boxY, boxW, boxH, isCallout ? boxH / 2 : isGlass ? Math.round(16 * scale) : 0)
+    } else {
+      ctx.rect(boxX, boxY, boxW, boxH)
+    }
+    ctx.fill()
+    if (isGlass || isCallout) {
+      ctx.strokeStyle = isCallout ? 'rgba(183, 227, 106, 0.55)' : 'rgba(255, 255, 255, 0.16)'
+      ctx.lineWidth = Math.max(1, Math.round(1.5 * scale))
+      ctx.stroke()
+    }
+    if (!isCallout) {
+      ctx.fillStyle = isGlass ? '#B7E36A' : '#F5A623'
+      ctx.fillRect(boxX, boxY, Math.max(4, Math.round(5 * scale)), boxH)
+    } else {
+      const badgeR = Math.round(16 * scale)
+      ctx.fillStyle = '#B7E36A'
+      ctx.beginPath()
+      ctx.arc(boxX + Math.round(28 * scale), boxY + boxH / 2, badgeR, 0, Math.PI * 2)
+      ctx.fill()
+    }
 
+    const textStartX = boxX + Math.round((isCallout ? 56 : 22) * scale)
     ctx.fillStyle = credit.color
     applyTextShadow()
     ctx.font = `700 ${titleSize}px ${fontFamily}`
     drawSpacedText(
       ctx,
       titleStr,
-      boxX + Math.round(22 * scale),
+      textStartX,
       boxY + Math.round(20 * scale) + titleSize / 2,
       scaledSpacing,
       'left',
@@ -192,7 +219,7 @@ export function renderCreditToPng(
       drawSpacedText(
         ctx,
         subStr,
-        boxX + Math.round(22 * scale),
+        textStartX,
         boxY + Math.round(28 * scale) + titleSize + subSize / 2,
         Math.max(0.5, scaledSpacing * 0.4),
         'left',

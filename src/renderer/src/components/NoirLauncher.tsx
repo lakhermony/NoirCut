@@ -7,6 +7,34 @@ import type {
   UpdateStatus
 } from '../../../shared/types'
 
+export type ProjectTemplateId = 'reels-9-16' | 'cinema-239' | 'youtube-16-9'
+
+export const PROJECT_TEMPLATES: Array<{
+  id: ProjectTemplateId
+  badge: string
+  title: string
+  subtitle: string
+}> = [
+  {
+    id: 'reels-9-16',
+    badge: '9:16 · 30 FPS',
+    title: 'Reels / Shorts',
+    subtitle: '1080×1920 Dikey + Hormozi Altyazı'
+  },
+  {
+    id: 'cinema-239',
+    badge: '2.39:1 · 24 FPS',
+    title: 'Sinema Scope',
+    subtitle: 'Anamorfik Çerçeve + -24 LUFS'
+  },
+  {
+    id: 'youtube-16-9',
+    badge: '16:9 · 60 FPS',
+    title: 'YouTube Kurgu',
+    subtitle: '1080p60 + -14 LUFS Loudnorm'
+  }
+]
+
 const DEFAULT_CHANGELOG = [
   'Kesintisiz Çift Tamponlu Oynatma (Gapless Dual-Video Pre-roll): 1.5sn önceden gizli tampona kare hazırlama, sıfır siyah kare ile kesintisiz WebGL2 geçişi ve 12px hassas mıknatıs / sağ tık Boşluğu Kapat (Ripple Delete Gap).',
   'Çoklu Video & Ses Kanalları (V1..Vn, A1..An): kanallar arası sürükle-bırak geçişi, +V / +A dinamik kanal ekleme ve eşzamanlı üst video kompozisyonu.',
@@ -35,6 +63,7 @@ export default function NoirLauncher({
   hasActiveWork,
   onEnterStudio,
   onStartFreshStudio,
+  onStartWithTemplate,
   onOpenProjectDialog,
   onOpenRecentProject,
   autosaveStatus = null,
@@ -48,6 +77,7 @@ export default function NoirLauncher({
   hasActiveWork: boolean
   onEnterStudio: () => void
   onStartFreshStudio: () => void
+  onStartWithTemplate?: (templateId: ProjectTemplateId) => void
   onOpenProjectDialog: () => void
   onOpenRecentProject: (path: string) => void
   autosaveStatus?: AutosaveStatus | null
@@ -57,8 +87,8 @@ export default function NoirLauncher({
   const gpu = useMemo(() => detectWebGL2(), [])
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({
     state: 'idle',
-    currentVersion: appVersion || '1.0.9',
-    message: `NoirCut v${appVersion || '1.0.9'} — Güncellemeleri denetlemek için aşağıdaki butona tıklayın`
+    currentVersion: appVersion || '1.0.10',
+    message: `NoirCut v${appVersion || '1.0.10'} — Güncellemeleri denetlemek için aşağıdaki butona tıklayın`
   })
 
   useEffect(() => {
@@ -77,7 +107,7 @@ export default function NoirLauncher({
 
   if (!open) return null
 
-  const versionLabel = `v${updateStatus.currentVersion || appVersion || '1.0.9'} Studio`
+  const versionLabel = `v${updateStatus.currentVersion || appVersion || '1.0.10'} Studio`
   const ffmpegReady = engine && engine.source !== 'missing'
 
   const handleCheckUpdates = async () => {
@@ -411,6 +441,33 @@ export default function NoirLauncher({
                 </div>
               </button>
             </div>
+
+            {onStartWithTemplate && (
+              <div className="space-y-1.5">
+                <div className="text-[9.5px] font-semibold tracking-wider text-[#9298A3] uppercase">
+                  Hazır Proje Şablonları
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {PROJECT_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      data-testid={`launcher-template-${tpl.id}`}
+                      onClick={() => onStartWithTemplate(tpl.id)}
+                      className="rounded-[13px] border border-[#343943]/70 bg-[#242830]/85 px-3 py-2 text-left transition-all duration-150 hover:border-[var(--accent)]/65 hover:bg-[#292E36]"
+                    >
+                      <div className="font-mono text-[8.5px] font-bold text-[var(--accent)]">
+                        {tpl.badge}
+                      </div>
+                      <div className="mt-0.5 text-[11px] font-semibold text-[#F1F2EE]">
+                        {tpl.title}
+                      </div>
+                      <div className="truncate text-[9px] text-[#9298A3]">{tpl.subtitle}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Son Projeler Hızlı Erişim Kartları */}

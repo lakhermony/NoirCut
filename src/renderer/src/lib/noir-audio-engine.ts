@@ -52,6 +52,7 @@ export class NoirAudioEngine {
   private masterGain: GainNode | null = null
   private masterAnalyser: AnalyserNode | null = null
   private masterMeterBuf: Float32Array<ArrayBuffer> | null = null
+  private masterFreqBuf: Uint8Array<ArrayBuffer> | null = null
   private failed = false
 
   /** Bir HTMLMediaElement üzerinde createMediaElementSource yalnızca bir kez çağrılabilir */
@@ -86,6 +87,7 @@ export class NoirAudioEngine {
       this.masterGain = masterGain
       this.masterAnalyser = masterAnalyser
       this.masterMeterBuf = new Float32Array(new ArrayBuffer(masterAnalyser.fftSize * 4))
+      this.masterFreqBuf = new Uint8Array(new ArrayBuffer(masterAnalyser.frequencyBinCount))
       return ctx
     } catch {
       this.failed = true
@@ -403,6 +405,28 @@ export class NoirAudioEngine {
     }
     if (peak <= 0.0001) return -60
     return Math.max(-60, Math.min(6, 20 * Math.log10(peak)))
+  }
+
+  /** Master Bus canlı FFT frekans spektrumunu `bars` adet 0..1 çubuk olarak döndürür. */
+  public readMasterSpectrum(bars = 24): number[] | null {
+    if (!this.masterAnalyser || !this.masterFreqBuf || !this.ctx || this.ctx.state !== 'running') {
+      return null
+    }
+    this.masterAnalyser.getByteFrequencyData(this.masterFreqBuf)
+    const n = this.masterFreqBuf.length
+    if (n === 0 || bars <= 0) return null
+    const out: number[] = []
+    for (let i = 0; i < bars; i++) {
+      // Logaritmik frekans dağılımı (alt ve orta frekanslarda daha hassas çözünürlük)
+      const f0 = Math.floor(Math.pow(i / bars, 1.35) * (n * 0.85))
+      const f1 = Math.max(f0 + 1, Math.floor(Math.pow((i + 1) / bars, 1.35) * (n * 0.85)))
+      let maxVal = 0
+      for (let b = f0; b < Math.min(n, f1); b++) {
+        if (this.masterFreqBuf[b] > maxVal) maxVal = this.masterFreqBuf[b]
+      }
+      out.push(Math.max(0.04, Math.min(1, maxVal / 255)))
+    }
+    return out
   }
 }
 

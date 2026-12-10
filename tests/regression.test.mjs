@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 22
+const TOTAL_SUITES = 24
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -52,6 +52,7 @@ async function runAllTests() {
         join(ROOT, 'src/shared/color.ts'),
         join(ROOT, 'src/shared/lut.ts'),
         join(ROOT, 'src/shared/noirfilm.ts'),
+        join(ROOT, 'src/shared/beat-sync.ts'),
         join(ROOT, 'src/shared/credits.ts'),
         join(ROOT, 'src/shared/subtitles.ts'),
         join(ROOT, 'src/main/transcribe/transcribe-service.ts'),
@@ -120,7 +121,11 @@ async function runAllTests() {
       evaluateColorGrade
     } = require(join(COMPILED_DIR, 'shared/color.js'))
     const { parseCubeLut } = require(join(COMPILED_DIR, 'shared/lut.js'))
-    const { cloneCreditConfig } = require(join(COMPILED_DIR, 'shared/credits.js'))
+    const {
+      cloneCreditConfig,
+      computeMotionTitleTransform,
+      defaultCreditConfig
+    } = require(join(COMPILED_DIR, 'shared/credits.js'))
     const { computeSubtitleAnimationFrames } = require(join(COMPILED_DIR, 'shared/subtitles.js'))
     const { parseWhisperOjfJson } = require(join(COMPILED_DIR, 'main/asr/asr-parser.js'))
     const {
@@ -141,6 +146,11 @@ async function runAllTests() {
       resolveNoirOpticsPlan,
       serializeNoirLookFile
     } = require(join(COMPILED_DIR, 'shared/noirfilm.js'))
+    const {
+      estimateBpmFromTimestamps,
+      splitClipListAtTimes,
+      splitEffectClipsAtTimes
+    } = require(join(COMPILED_DIR, 'shared/beat-sync.js'))
     const {
       buildClipMaskFilter,
       buildClipSpeedFilter,
@@ -1352,6 +1362,93 @@ async function runAllTests() {
       { stdio: 'pipe' }
     )
     console.log(`[PASS] 22/${TOTAL_SUITES} NoirFilm Optik Modülleri (Bleach Bypass, Anamorphic Streak, Lens Softness)`)
+
+    // 23. Beat Sync — BPM Tahmini ve Ritim Noktalarından Klip / FX1 Bölme
+    const bpm120 = estimateBpmFromTimestamps([0.5, 1.0, 1.5, 2.0, 2.5, 3.0])
+    assert.ok(bpm120 && bpm120.bpm === 120)
+    assert.equal(bpm120.beatIntervalSec, 0.5)
+
+    const bpm128 = estimateBpmFromTimestamps([0.0, 0.468, 0.937, 1.406, 1.875, 2.343])
+    assert.ok(bpm128 && Math.abs(bpm128.bpm - 128) <= 1)
+
+    let idSeq = 1
+    const vClip = {
+      id: 'v1',
+      mediaId: 'm1',
+      name: 'V',
+      lane: 'V1',
+      start: 0,
+      in: 1.0,
+      duration: 4.0,
+      volume: 1,
+      fadeIn: 0.2,
+      fadeOut: 0.3,
+      linkedClipId: 'a1'
+    }
+    const aClip = {
+      id: 'a1',
+      mediaId: 'm1',
+      name: 'A',
+      lane: 'A1',
+      start: 0,
+      in: 1.0,
+      duration: 4.0,
+      volume: 1,
+      fadeIn: 0.2,
+      fadeOut: 0.3,
+      linkedClipId: 'v1'
+    }
+    const splitRes = splitClipListAtTimes(
+      [vClip, aClip],
+      new Set(['v1', 'a1']),
+      [1.0, 2.5, 3.96], // 3.96 is < 80ms from end -> skipped
+      {},
+      () => `beat-${idSeq++}`
+    )
+    assert.equal(splitRes.splitCount, 4) // 2 cuts x 2 linked clips
+    const vParts = splitRes.clips.filter((c) => c.lane === 'V1')
+    assert.equal(vParts.length, 3)
+    assert.equal(vParts[0].duration, 1.0)
+    assert.equal(vParts[1].start, 1.0)
+    assert.equal(vParts[1].in, 2.0)
+    assert.equal(vParts[1].duration, 1.5)
+    assert.equal(vParts[2].start, 2.5)
+    assert.equal(vParts[2].in, 3.5)
+    assert.equal(vParts[2].duration, 1.5)
+    const aParts = splitRes.clips.filter((c) => c.lane === 'A1')
+    assert.equal(vParts[1].linkedClipId, aParts[1].id)
+    assert.equal(aParts[1].linkedClipId, vParts[1].id)
+
+    const fxSplit = splitEffectClipsAtTimes(
+      [{ id: 'fx1', trackId: 'FX1', startTime: 0, duration: 3.0, effectType: 'glow-bloom', name: 'Glow', enabled: true, params: { intensity: 60 } }],
+      new Set(['fx1']),
+      [1.2],
+      () => `fxbeat-${idSeq++}`
+    )
+    assert.equal(fxSplit.splitCount, 1)
+    assert.equal(fxSplit.effectClips.length, 2)
+    assert.equal(fxSplit.effectClips[0].duration, 1.2)
+    assert.equal(fxSplit.effectClips[1].startTime, 1.2)
+    assert.equal(fxSplit.effectClips[1].duration, 1.8)
+    console.log(`[PASS] 23/${TOTAL_SUITES} Beat Sync (BPM Tahmini, Bağlı A/V & FX1 Ritim Kesimi)`)
+
+    // 24. Motion Titles (Glass Lower Third, Social Callout & Giriş/Çıkış Animasyonu)
+    const glassCfg = defaultCreditConfig('glass-lower-third')
+    assert.equal(glassCfg.motionIn, 'slide-left')
+    const calloutCfg = defaultCreditConfig('social-callout')
+    assert.equal(calloutCfg.motionIn, 'slide-up')
+    const clonedGlass = cloneCreditConfig(glassCfg)
+    assert.equal(clonedGlass.templateId, 'glass-lower-third')
+
+    const mStart = computeMotionTitleTransform('slide-left', 0)
+    assert.equal(mStart.opacity, 0)
+    assert.equal(mStart.translateX, -28)
+    const mMid = computeMotionTitleTransform('slide-left', 0.5)
+    assert.equal(mMid.opacity, 1)
+    assert.equal(mMid.translateX, 0)
+    const mZoom = computeMotionTitleTransform('zoom', 0)
+    assert.equal(mZoom.scale, 0.9)
+    console.log(`[PASS] 24/${TOTAL_SUITES} Motion Titles (Glass Lower Third, Social Callout & Giriş/Çıkış Hareketi)`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  computeMotionTitleTransform,
   computeRollingCreditOffsetPx,
   creditTypewriterInfo,
   formatCreditText,
@@ -120,6 +121,10 @@ export default function CreditOverlay({
         : p > fadeOutStart
           ? (1 - p) / (1 - fadeOutStart)
           : 1
+
+  const motionTr = computeMotionTitleTransform(credit.motionIn, p)
+  const motionCssTransform = `translate3d(${motionTr.translateX.toFixed(1)}px, ${motionTr.translateY.toFixed(1)}px, 0) scale(${motionTr.scale.toFixed(3)})`
+  const motionOpacity = credit.typewriter && p < fadeOutStart ? 1 : motionTr.opacity
 
   const blurPx =
     credit.templateId === 'noir-opening' && !credit.typewriter
@@ -257,8 +262,8 @@ export default function CreditOverlay({
         <div
           className="absolute bottom-[10%] left-[6%] flex items-stretch gap-3 rounded-r-md bg-black/55 px-4 py-2.5 "
           style={{
-            opacity: alpha,
-            transform: `translateX(${((1 - alpha) * -18).toFixed(1)}px)`
+            opacity: motionOpacity,
+            transform: motionCssTransform
           }}
         >
           <div className="w-1 rounded-full bg-tungsten " />
@@ -284,6 +289,79 @@ export default function CreditOverlay({
               >
                 {displaySubtitle}
                 {showCaret && visibleChars > titleLen && <span className="animate-pulse opacity-75">|</span>}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {credit.templateId === 'glass-lower-third' && (
+        <div
+          className="absolute bottom-[10%] left-[6%] flex items-stretch gap-3 rounded-2xl border border-white/15 bg-[#101114]/75 px-4 py-3 shadow-[0_12px_32px_rgba(0,0,0,0.55)] backdrop-blur-md"
+          style={{
+            opacity: motionOpacity,
+            transform: motionCssTransform
+          }}
+        >
+          <div className="w-1.5 rounded-full bg-[var(--accent)] shadow-[0_0_12px_var(--accent-glow)]" />
+          <div>
+            <div
+              className="font-bold tracking-wide"
+              style={{
+                fontSize: `clamp(13px, ${credit.fontSize * 0.045}vw, ${Math.round(credit.fontSize * 0.78)}px)`,
+                letterSpacing: `${credit.letterSpacing}px`,
+                lineHeight: lineHeightVal
+              }}
+            >
+              {displayTitle}
+              {showCaret && visibleChars <= titleLen && <span className="animate-pulse opacity-75">|</span>}
+            </div>
+            {credit.subtitle.trim() && (
+              <div
+                className="mt-0.5 text-white/75"
+                style={{
+                  fontSize: `clamp(10px, ${credit.fontSize * 0.028}vw, ${Math.max(12, Math.round(credit.fontSize * 0.45))}px)`,
+                  letterSpacing: `${Math.max(0.5, credit.letterSpacing * 0.4)}px`
+                }}
+              >
+                {displaySubtitle}
+                {showCaret && visibleChars > titleLen && <span className="animate-pulse opacity-75">|</span>}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {credit.templateId === 'social-callout' && (
+        <div
+          className="absolute bottom-[12%] left-[6%] flex items-center gap-2.5 rounded-full border border-[var(--accent)]/45 bg-[#14171D]/85 px-4 py-2 shadow-[0_10px_28px_rgba(0,0,0,0.6)] backdrop-blur-md"
+          style={{
+            opacity: motionOpacity,
+            transform: motionCssTransform
+          }}
+        >
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[11px] font-black text-[var(--accent-fg)]">
+            ★
+          </span>
+          <div>
+            <div
+              className="font-bold"
+              style={{
+                fontSize: `clamp(12px, ${credit.fontSize * 0.042}vw, ${Math.round(credit.fontSize * 0.72)}px)`,
+                letterSpacing: `${credit.letterSpacing}px`,
+                lineHeight: lineHeightVal
+              }}
+            >
+              {displayTitle}
+            </div>
+            {credit.subtitle.trim() && (
+              <div
+                className="text-white/75"
+                style={{
+                  fontSize: `clamp(9.5px, ${credit.fontSize * 0.026}vw, ${Math.max(11, Math.round(credit.fontSize * 0.42))}px)`
+                }}
+              >
+                {displaySubtitle}
               </div>
             )}
           </div>

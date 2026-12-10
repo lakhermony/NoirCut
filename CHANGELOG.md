@@ -4,6 +4,16 @@ NoirCut Studio projesindeki tüm önemli değişiklikler bu dosyada belgelenir.
 
 ---
 
+## [v1.0.10] — 2026-12-10
+
+### Yeni Özellikler
+- **Beat Sync (Ritim Kesici & BPM Tahmini):** `Ses Transient` sonrasında otomatik BPM tahmini ve tek tıkla **`Beat Kes`** butonuyla seçili klipleri / `FX1` bloklarını ritim vuruşlarından bölme (`beat-sync.ts`).
+- **Motion Titles (`Glass Lower Third` & `Social Callout`):** Koyu cam / NoirCut Lime alt bant ve sosyal medya bilgi kartı şablonları + `Fade` / `Soldan Kay` / `Alttan Kay` / `Zoom` giriş-çıkış hareketi (önizleme + FFmpeg PNG export eşliği).
+- **AUDIO Stüdyo Yükseltmesi:** Master Bus altında canlı 24 bantlı **FFT Frekans Spektrum Analizörü** (`readMasterSpectrum`) ve tek tıkla **Podcast Vokal**, **Sinematik Ses**, **Yumuşak De-Ess** DSP profilleri.
+- **NoirLauncher Hazır Proje Şablonları:** `Reels / Shorts (9:16 · 30 FPS)`, `Sinema Scope (2.39:1 · 24 FPS)` ve `YouTube Kurgu (16:9 · 60 FPS)` tek tıkla başlangıç şablonları.
+
+---
+
 ## [v1.0.9] — 2026-12-10
 
 ### Yeni Özellikler

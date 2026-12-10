@@ -736,6 +736,37 @@ export function RightPanelCreditsTab({
       </Accordion>
 
       <Accordion title="Efektler & Foley Ses" defaultOpen>
+        <div className="space-y-1.5 rounded-2xl border border-white/[0.06] bg-black/25 p-2.5">
+          <div className="text-[10px] font-medium text-white/65">Giriş / Çıkış Hareketi</div>
+          <div className="grid grid-cols-4 gap-1">
+            {(
+              [
+                ['fade', 'Fade'],
+                ['slide-left', 'Soldan Kay'],
+                ['slide-up', 'Alttan Kay'],
+                ['zoom', 'Zoom']
+              ] as const
+            ).map(([id, label]) => {
+              const active = (credit.motionIn ?? 'fade') === id
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`credit-motion-${id}`}
+                  onClick={() => onCredit({ ...credit, motionIn: id })}
+                  className={`rounded-full px-2 py-1 text-[9.5px] font-semibold transition ${
+                    active
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'bg-white/[0.06] text-white/70 hover:bg-white/[0.12] hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
         <label className="flex cursor-pointer items-center justify-between rounded-2xl border border-white/[0.06] bg-black/25 px-3 py-2 text-[11px] text-white/85 transition duration-150 hover:border-[var(--accent)]/40">
           <span>Daktilo Efekti (Typewriter)</span>
           <SoftToggle

@@ -6,7 +6,7 @@
 
 **Sinema Karanlık Odası & Profesyonel Masaüstü Video Kurgu / Post-Prodüksiyon Sistemi**
 
-[![Sürüm](https://img.shields.io/badge/sürüm-v1.0.9_Studio-B7E36A?style=for-the-badge&labelColor=101114)](https://github.com/lakhermony/NoirCut)
+[![Sürüm](https://img.shields.io/badge/sürüm-v1.0.10_Studio-B7E36A?style=for-the-badge&labelColor=101114)](https://github.com/lakhermony/NoirCut)
 [![CI](https://github.com/lakhermony/NoirCut/actions/workflows/ci.yml/badge.svg)](https://github.com/lakhermony/NoirCut/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Linux_AppImage_%7C_Windows_x64-1B1E24?style=for-the-badge&labelColor=101114)](https://github.com/lakhermony/NoirCut)
 [![Teknoloji](https://img.shields.io/badge/Electron_45-React_19_%7C_WebGL2_%7C_WebAudio_%7C_FFmpeg-242830?style=for-the-badge&labelColor=101114)](https://github.com/lakhermony/NoirCut)
@@ -14,7 +14,7 @@
 
 *Aboneliksiz, bulut kilitsiz, Electron 45 ana süreci, yerel WebGL2 GPU renk motoru, Web Audio API (`NoirAudio Engine`) ve gömülü/sistem FFmpeg gücüyle çalışan modern çok kanallı doğrusal olmayan video düzenleyici (NLE).*
 
-[İndirme & Paketler](#doğrudan-indirme-ve-paketler-v109) · [Özellik Envanteri](#özellik-envanteri-ve-olgunluk-durumu-v109) · [Çalışma Alanları](#çalışma-alanları) · [Kurulum & Geliştirme](#kurulum-ve-geliştirme) · [Klavye Kısayolları](#klavye-kısayolları) · [Dokümantasyon](#dokümantasyon)
+[İndirme & Paketler](#doğrudan-indirme-ve-paketler-v1010) · [Özellik Envanteri](#özellik-envanteri-ve-olgunluk-durumu-v1010) · [Çalışma Alanları](#çalışma-alanları) · [Kurulum & Geliştirme](#kurulum-ve-geliştirme) · [Klavye Kısayolları](#klavye-kısayolları) · [Dokümantasyon](#dokümantasyon)
 
 </div>
 
@@ -31,7 +31,7 @@
 
 ---
 
-## Özellik Envanteri ve Olgunluk Durumu (v1.0.9)
+## Özellik Envanteri ve Olgunluk Durumu (v1.0.10)
 
 Her özelliğin mevcut gerçek durum etiketi aşağıda şeffaf biçimde belirtilmiştir:
 - `STABLE`: Test edilmiş ve tam kapsamlı çalışıyor.
@@ -122,27 +122,27 @@ flowchart LR
 
 ---
 
-## Doğrudan İndirme ve Paketler (v1.0.9)
+## Doğrudan İndirme ve Paketler (v1.0.10)
 
 En son sürüm sayfası: [https://github.com/lakhermony/NoirCut/releases/latest](https://github.com/lakhermony/NoirCut/releases/latest)
 
 | Platform / Paket | Dosya Adı | Doğrudan İndirme |
 | :--- | :--- | :--- |
-| **Windows Kurulum (NSIS)** | `NoirCut-1.0.9-win-x64.exe` | [Tek Tıkla İndir (.exe)](https://github.com/lakhermony/NoirCut/releases/download/v1.0.9/NoirCut-1.0.9-win-x64.exe) |
-| **Windows Taşınabilir (Portable)** | `NoirCut-1.0.9-win-x64-Portable.exe` | [Tek Tıkla İndir (Portable .exe)](https://github.com/lakhermony/NoirCut/releases/download/v1.0.9/NoirCut-1.0.9-win-x64-Portable.exe) |
-| **Linux Taşınabilir (AppImage)** | `NoirCut-1.0.9-linux-x86_64.AppImage` | [Tek Tıkla İndir (.AppImage)](https://github.com/lakhermony/NoirCut/releases/download/v1.0.9/NoirCut-1.0.9-linux-x86_64.AppImage) |
+| **Windows Kurulum (NSIS)** | `NoirCut-1.0.10-win-x64.exe` | [Tek Tıkla İndir (.exe)](https://github.com/lakhermony/NoirCut/releases/download/v1.0.10/NoirCut-1.0.10-win-x64.exe) |
+| **Windows Taşınabilir (Portable)** | `NoirCut-1.0.10-win-x64-Portable.exe` | [Tek Tıkla İndir (Portable .exe)](https://github.com/lakhermony/NoirCut/releases/download/v1.0.10/NoirCut-1.0.10-win-x64-Portable.exe) |
+| **Linux Taşınabilir (AppImage)** | `NoirCut-1.0.10-linux-x86_64.AppImage` | [Tek Tıkla İndir (.AppImage)](https://github.com/lakhermony/NoirCut/releases/download/v1.0.10/NoirCut-1.0.10-linux-x86_64.AppImage) |
 
 > **Paket Doğrulama ve İmza Notu:** Yayınlanan ikili dosyalar için her sürümde `SHA256SUMS.txt` ve GitHub Build Provenance attestation üretilir. Windows kurulum ve taşınabilir paketleri şu an **kod imzasızdır** (`signExecutable: false`); bu nedenle Windows SmartScreen uyarısı görülebilir. İndirme sonrası bütünlüğü `SHA256SUMS.txt` ile doğrulayabilirsiniz.
 
 ## Kurulum ve Geliştirme
 
 ### Son Kullanıcı Kurulumu
-- **Linux (x64 — AppImage):** Yukarıdaki bağlantıdan veya [Releases](https://github.com/lakhermony/NoirCut/releases/latest) sayfasından `NoirCut-1.0.9-linux-x86_64.AppImage` dosyasını indirin, çalıştırma izni verin ve başlatın:
+- **Linux (x64 — AppImage):** Yukarıdaki bağlantıdan veya [Releases](https://github.com/lakhermony/NoirCut/releases/latest) sayfasından `NoirCut-1.0.10-linux-x86_64.AppImage` dosyasını indirin, çalıştırma izni verin ve başlatın:
   ```bash
-  chmod +x NoirCut-1.0.9-linux-x86_64.AppImage
-  ./NoirCut-1.0.9-linux-x86_64.AppImage
+  chmod +x NoirCut-1.0.10-linux-x86_64.AppImage
+  ./NoirCut-1.0.10-linux-x86_64.AppImage
   ```
-- **Windows (x64):** `NoirCut-1.0.9-win-x64.exe` kurulum sihirbazı veya taşınabilir `NoirCut-1.0.9-win-x64-Portable.exe` ile doğrudan çalıştırılabilir.
+- **Windows (x64):** `NoirCut-1.0.10-win-x64.exe` kurulum sihirbazı veya taşınabilir `NoirCut-1.0.10-win-x64-Portable.exe` ile doğrudan çalıştırılabilir.
 
 ### Geliştirici Kurulumu ve Testler
 
@@ -167,7 +167,7 @@ npm test
 
 ### Masaüstü Paketi Oluşturma
 ```bash
-# Linux AppImage (dist/NoirCut-1.0.9.AppImage)
+# Linux AppImage (dist/NoirCut-1.0.10.AppImage)
 npm run dist:linux
 
 # Windows Portable & NSIS Setup (resources/bin/win/ffmpeg.exe mevcutsa)
@@ -250,6 +250,6 @@ The **NoirCut** name, wordmark, and custom logo/branding assets (`build/icon.png
 
 <div align="center">
 
-**NoirCut Studio v1.0.9** · Copyright © 2026 NoirCut Studio
+**NoirCut Studio v1.0.10** · Copyright © 2026 NoirCut Studio
 
 </div>
