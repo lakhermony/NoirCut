@@ -3100,6 +3100,35 @@ export default function App() {
     []
   )
 
+  const handleUpdateCreditFontSize = useCallback(
+    (clipId: string | null, fontSize: number) => {
+      const clamped = Math.max(12, Math.min(180, Math.round(fontSize)))
+      if (clipId) {
+        setClips((cs) =>
+          cs.map((c) =>
+            c.id === clipId && c.credit
+              ? {
+                  ...c,
+                  credit: cloneCreditConfig({
+                    ...c.credit,
+                    fontSize: clamped
+                  })
+                }
+              : c
+          )
+        )
+      } else {
+        setDraftCredit((prev) =>
+          cloneCreditConfig({
+            ...prev,
+            fontSize: clamped
+          })
+        )
+      }
+    },
+    []
+  )
+
   const handleDoubleClickCreditEdit = useCallback(() => {
     setTab('CREDITS')
     requestAnimationFrame(() => {
@@ -3422,6 +3451,7 @@ export default function App() {
               selectedCreditClipId={selectedClipId}
               onSelectCreditClip={setSelectedClipId}
               onUpdateCreditPosition={handleUpdateCreditPosition}
+              onUpdateCreditFontSize={handleUpdateCreditFontSize}
               onDoubleClickCreditEdit={handleDoubleClickCreditEdit}
               wbPickerActive={wbPickerActive}
               onPickWbRgb={handlePickWbRgb}

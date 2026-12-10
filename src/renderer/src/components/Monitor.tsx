@@ -61,6 +61,7 @@ export default function Monitor({
   selectedCreditClipId = null,
   onSelectCreditClip,
   onUpdateCreditPosition,
+  onUpdateCreditFontSize,
   onDoubleClickCreditEdit,
   wbPickerActive = false,
   onPickWbRgb,
@@ -129,6 +130,7 @@ export default function Monitor({
   selectedCreditClipId?: string | null
   onSelectCreditClip?: (clipId: string) => void
   onUpdateCreditPosition?: (clipId: string | null, x: number, y: number) => void
+  onUpdateCreditFontSize?: (clipId: string | null, fontSize: number) => void
   onDoubleClickCreditEdit?: () => void
   wbPickerActive?: boolean
   onPickWbRgb?: (r01: number, g01: number, b01: number) => void
@@ -1457,7 +1459,7 @@ export default function Monitor({
             return (
               <div
                 data-testid="credit-frame-bounds"
-                className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+                className="pointer-events-none absolute left-1/2 top-1/2 z-30 -translate-x-1/2 -translate-y-1/2"
                 style={{ width: `${widthPct}%`, height: `${heightPct}%` }}
               >
                 {activeCreditOverlays.map((ov, idx) => {
@@ -1478,6 +1480,11 @@ export default function Monitor({
                       onUpdatePosition={
                         onUpdateCreditPosition
                           ? (x, y) => onUpdateCreditPosition(cid, x, y)
+                          : undefined
+                      }
+                      onUpdateFontSize={
+                        onUpdateCreditFontSize
+                          ? (fontSize) => onUpdateCreditFontSize(cid, fontSize)
                           : undefined
                       }
                       onDoubleClickEdit={onDoubleClickCreditEdit}

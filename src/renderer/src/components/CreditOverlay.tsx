@@ -26,6 +26,7 @@ export default function CreditOverlay({
   selected = false,
   onSelect,
   onUpdatePosition,
+  onUpdateFontSize,
   onDoubleClickEdit
 }: {
   credit: CreditConfig
@@ -39,11 +40,14 @@ export default function CreditOverlay({
   selected?: boolean
   onSelect?: () => void
   onUpdatePosition?: (x: number, y: number) => void
+  onUpdateFontSize?: (fontSize: number) => void
   onDoubleClickEdit?: () => void
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const boxRef = useRef<HTMLDivElement | null>(null)
   const [snapGuides, setSnapGuides] = useState<{ x: boolean; y: boolean }>({ x: false, y: false })
   const [dragging, setDragging] = useState(false)
+  const [resizing, setResizing] = useState(false)
   const [, setFontLoadTick] = useState(0)
   const [liveLocalTime, setLiveLocalTime] = useState(initialLocalTime)
   useEffect(() => {
@@ -215,11 +219,42 @@ export default function CreditOverlay({
     window.addEventListener('pointerup', onUp)
   }
 
+  const handleCornerPointerDown = (e: React.PointerEvent<HTMLSpanElement>) => {
+    if (e.button !== 0 || !onUpdateFontSize || isRolling) return
+    e.stopPropagation()
+    e.preventDefault()
+    onSelect?.()
+    const box = boxRef.current
+    if (!box) return
+    const boxRect = box.getBoundingClientRect()
+    const cx = boxRect.left + boxRect.width / 2
+    const cy = boxRect.top + boxRect.height / 2
+    const startDist = Math.max(12, Math.hypot(e.clientX - cx, e.clientY - cy))
+    const startFontSize = Math.max(12, Math.min(180, credit.fontSize || 40))
+    setResizing(true)
+
+    const onMove = (ev: PointerEvent) => {
+      const dist = Math.max(8, Math.hypot(ev.clientX - cx, ev.clientY - cy))
+      const ratio = dist / startDist
+      const nextSize = Math.max(12, Math.min(180, Math.round(startFontSize * ratio)))
+      onUpdateFontSize(nextSize)
+    }
+
+    const onUp = () => {
+      setResizing(false)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+
   return (
     <div
       ref={containerRef}
       data-testid="credit-overlay"
-      className="pointer-events-none absolute inset-0 z-20 overflow-hidden select-none"
+      className="pointer-events-none absolute inset-0 z-20 overflow-visible select-none"
       style={{
         fontFamily,
         color: credit.color,
@@ -306,6 +341,7 @@ export default function CreditOverlay({
 
       {!isRolling && (
         <div
+          ref={boxRef}
           data-testid="credit-draggable-box"
           onPointerDown={handleBoxPointerDown}
           onDoubleClick={(e) => {
@@ -313,7 +349,7 @@ export default function CreditOverlay({
             onSelect?.()
             onDoubleClickEdit?.()
           }}
-          className={`pointer-events-auto absolute max-w-[92%] ${
+          className={`pointer-events-auto absolute w-max max-w-[94%] ${
             canDrag ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : ''
           } ${
             selected
@@ -328,10 +364,45 @@ export default function CreditOverlay({
         >
           {selected && (
             <>
-              <span className="pointer-events-none absolute -left-1 -top-1 h-2 w-2 rounded-full border border-[#101114] bg-[var(--accent)]" />
-              <span className="pointer-events-none absolute -right-1 -top-1 h-2 w-2 rounded-full border border-[#101114] bg-[var(--accent)]" />
-              <span className="pointer-events-none absolute -bottom-1 -left-1 h-2 w-2 rounded-full border border-[#101114] bg-[var(--accent)]" />
-              <span className="pointer-events-none absolute -bottom-1 -right-1 h-2 w-2 rounded-full border border-[#101114] bg-[var(--accent)]" />
+              <span
+                data-testid="credit-resize-tl"
+                onPointerDown={handleCornerPointerDown}
+                title="Köşeden sürükleyerek boyutlandır"
+                className={`absolute -left-1.5 -top-1.5 z-20 h-3 w-3 rounded-full border border-[#101114] bg-[var(--accent)] transition-transform hover:scale-125 ${
+                  onUpdateFontSize ? 'pointer-events-auto cursor-nwse-resize' : 'pointer-events-none'
+                }`}
+              />
+              <span
+                data-testid="credit-resize-tr"
+                onPointerDown={handleCornerPointerDown}
+                title="Köşeden sürükleyerek boyutlandır"
+                className={`absolute -right-1.5 -top-1.5 z-20 h-3 w-3 rounded-full border border-[#101114] bg-[var(--accent)] transition-transform hover:scale-125 ${
+                  onUpdateFontSize ? 'pointer-events-auto cursor-nesw-resize' : 'pointer-events-none'
+                }`}
+              />
+              <span
+                data-testid="credit-resize-bl"
+                onPointerDown={handleCornerPointerDown}
+                title="Köşeden sürükleyerek boyutlandır"
+                className={`absolute -bottom-1.5 -left-1.5 z-20 h-3 w-3 rounded-full border border-[#101114] bg-[var(--accent)] transition-transform hover:scale-125 ${
+                  onUpdateFontSize ? 'pointer-events-auto cursor-nesw-resize' : 'pointer-events-none'
+                }`}
+              />
+              <span
+                data-testid="credit-resize-br"
+                onPointerDown={handleCornerPointerDown}
+                title="Köşeden sürükleyerek boyutlandır"
+                className={`absolute -bottom-1.5 -right-1.5 z-20 h-3 w-3 rounded-full border border-[#101114] bg-[var(--accent)] transition-transform hover:scale-125 ${
+                  onUpdateFontSize ? 'pointer-events-auto cursor-nwse-resize' : 'pointer-events-none'
+                }`}
+              />
+              {(dragging || resizing) && (
+                <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-black/85 px-2 py-0.5 font-mono text-[9px] text-[var(--accent)] ring-1 ring-[var(--accent)]/40">
+                  {resizing
+                    ? `${Math.round(credit.fontSize)} px`
+                    : `X: ${Math.round(pos.x * 100)}% · Y: ${Math.round(pos.y * 100)}%`}
+                </span>
+              )}
             </>
           )}
 

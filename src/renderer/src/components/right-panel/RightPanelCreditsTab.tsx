@@ -644,8 +644,8 @@ export function RightPanelCreditsTab({
         <Slider
           label="Yazı Boyutu"
           value={credit.fontSize}
-          min={16}
-          max={96}
+          min={12}
+          max={180}
           step={1}
           defaultValue={40}
           unit="px"
