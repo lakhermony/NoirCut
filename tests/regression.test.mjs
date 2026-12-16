@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 26
+const TOTAL_SUITES = 27
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -58,6 +58,7 @@ async function runAllTests() {
         join(ROOT, 'src/shared/subtitles.ts'),
         join(ROOT, 'src/main/transcribe/transcribe-service.ts'),
         join(ROOT, 'src/main/asr/asr-parser.ts'),
+        join(ROOT, 'src/main/asr/checksum.ts'),
         join(ROOT, 'src/main/export/vaapi-device.ts'),
         join(ROOT, 'src/main/export/export-filters.ts'),
         join(ROOT, 'src/main/security/chromium-flags.ts'),
@@ -133,6 +134,11 @@ async function runAllTests() {
     } = require(join(COMPILED_DIR, 'shared/credits.js'))
     const { computeSubtitleAnimationFrames } = require(join(COMPILED_DIR, 'shared/subtitles.js'))
     const { parseWhisperOjfJson } = require(join(COMPILED_DIR, 'main/asr/asr-parser.js'))
+    const {
+      WHISPER_CLI_SHA256,
+      computeFileSha256,
+      verifyFileSha256
+    } = require(join(COMPILED_DIR, 'main/asr/checksum.js'))
     const {
       cancelActiveTranscription,
       transcribeMediaFile
@@ -1518,6 +1524,19 @@ async function runAllTests() {
     assert.equal(boxB.y, 0.81)
     assert.equal(boxB.textAlign, 'right')
     console.log(`[PASS] 26/${TOTAL_SUITES} Serbest 2B Metin Konumlandırma (Normalize X/Y, Sınır Koruması & Fallback)`)
+
+    // 27. ASR Binary & Model SHA-256 Verification
+    const shaProbeFile = join(TEMP_ROOT, 'asr-checksum-probe.bin')
+    writeFileSync(shaProbeFile, 'noircut-asr-payload', 'utf8')
+    const actualSha = await computeFileSha256(shaProbeFile)
+    assert.equal(actualSha.length, 64)
+    const okCheck = await verifyFileSha256(shaProbeFile, actualSha.toUpperCase())
+    assert.equal(okCheck.ok, true)
+    const badCheck = await verifyFileSha256(shaProbeFile, '0'.repeat(64))
+    assert.equal(badCheck.ok, false)
+    assert.equal(WHISPER_CLI_SHA256['whisper-bin-ubuntu-x64.tar.gz'].length, 64)
+    assert.equal(WHISPER_CLI_SHA256['whisper-bin-x64.zip'].length, 64)
+    console.log(`[PASS] 27/${TOTAL_SUITES} ASR İkili & Model SHA-256 Bütünlük Doğrulaması`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {
