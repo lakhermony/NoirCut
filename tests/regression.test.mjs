@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 27
+const TOTAL_SUITES = 28
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -1537,6 +1537,144 @@ async function runAllTests() {
     assert.equal(WHISPER_CLI_SHA256['whisper-bin-ubuntu-x64.tar.gz'].length, 64)
     assert.equal(WHISPER_CLI_SHA256['whisper-bin-x64.zip'].length, 64)
     console.log(`[PASS] 27/${TOTAL_SUITES} ASR İkili & Model SHA-256 Bütünlük Doğrulaması`)
+
+    // 28. Real-FFmpeg NoirFilm Optical Export Parity (Bleach Bypass, Anamorphic Streak, Lens Softness)
+    const bleachPlan = resolveNoirOpticsPlan({
+      ...defaultNoirFilmConfig(),
+      optics: { ...defaultNoirOptics(), bleachBypass: 0.85 }
+    })
+    const bleachF = buildNoirBleachBypassFilters({
+      inLabel: '0:v',
+      segId: 'bb1',
+      plan: bleachPlan
+    })
+    const bleachRaw = join(MEDIA_DIR, 'bleach-out.rgb')
+    execFileSync(ffmpegPath, [
+      '-y',
+      '-v',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      `color=c=0xCC4422:s=${W}x${H}:r=24:d=0.1,format=rgb24`,
+      '-filter_complex',
+      bleachF.parts.join(';'),
+      '-map',
+      `[${bleachF.outLabel}]`,
+      '-frames:v',
+      '1',
+      '-f',
+      'rawvideo',
+      '-pix_fmt',
+      'rgb24',
+      bleachRaw
+    ])
+    const bbBuf = readFileSync(bleachRaw)
+    const bbIdx = (Math.floor(H / 2) * W + Math.floor(W / 2)) * 3
+    assert.ok(
+      bbBuf[bbIdx + 2] < 34 && (bbBuf[bbIdx] !== 0xcc || bbBuf[bbIdx + 1] !== 0x44 || bbBuf[bbIdx + 2] !== 0x22),
+      `Bleach bypass beklenmedik piksel üretti: RGB=(${bbBuf[bbIdx]},${bbBuf[bbIdx + 1]},${bbBuf[bbIdx + 2]})`
+    )
+
+    // Anamorphic horizontal streak from a bright center box on black background
+    const streakPlan = resolveNoirOpticsPlan({
+      ...defaultNoirFilmConfig(),
+      optics: {
+        ...defaultNoirOptics(),
+        anamorphicIntensity: 1.0,
+        anamorphicLength: 1.0,
+        anamorphicThreshold: 0.5,
+        anamorphicTint: 'cyan'
+      }
+    })
+    const streakF = buildNoirAnamorphicLensFilters({
+      inLabel: '0:v',
+      segId: 'st1',
+      plan: streakPlan,
+      width: W,
+      height: H
+    })
+    const streakRaw = join(MEDIA_DIR, 'streak-out.rgb')
+    execFileSync(ffmpegPath, [
+      '-y',
+      '-v',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      `color=c=black:s=${W}x${H}:r=24:d=0.1,format=rgb24,drawbox=x=70:y=35:w=20:h=20:color=white:t=fill`,
+      '-filter_complex',
+      streakF.parts.join(';'),
+      '-map',
+      `[${streakF.outLabel}]`,
+      '-frames:v',
+      '1',
+      '-f',
+      'rawvideo',
+      '-pix_fmt',
+      'rgb24',
+      streakRaw
+    ])
+    const stBuf = readFileSync(streakRaw)
+    // Horizontally outside the bright box (x=40, y=45) should have horizontal cyan streak > 5
+    const stSideIdx = (45 * W + 40) * 3
+    assert.ok(
+      stBuf[stSideIdx + 1] > 5 || stBuf[stSideIdx + 2] > 5,
+      `Anamorphic yatay streak parlaklığı beklenenden düşük: RGB=(${stBuf[stSideIdx]},${stBuf[stSideIdx + 1]},${stBuf[stSideIdx + 2]})`
+    )
+
+    // Vintage lens edge softness: corners blurred, center sharp
+    const lensPlan = resolveNoirOpticsPlan({
+      ...defaultNoirFilmConfig(),
+      optics: { ...defaultNoirOptics(), lensEdgeSoftness: 1.0, lensSharpRadius: 0.4 }
+    })
+    const lensF = buildNoirAnamorphicLensFilters({
+      inLabel: '0:v',
+      segId: 'lz1',
+      plan: lensPlan,
+      width: W,
+      height: H
+    })
+    const lensRaw = join(MEDIA_DIR, 'lens-out.rgb')
+    execFileSync(ffmpegPath, [
+      '-y',
+      '-v',
+      'error',
+      '-i',
+      stripeMp4,
+      '-filter_complex',
+      lensF.parts.join(';'),
+      '-map',
+      `[${lensF.outLabel}]`,
+      '-frames:v',
+      '1',
+      '-f',
+      'rawvideo',
+      '-pix_fmt',
+      'rgb24',
+      lensRaw
+    ])
+    const lzBuf = readFileSync(lensRaw)
+    const diffFromStripe = (x0, y0, x1, y1) => {
+      let sum = 0
+      let cnt = 0
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const i = (y * W + x) * 3
+          sum += Math.abs(bufUnmasked[i] - lzBuf[i])
+          cnt++
+        }
+      }
+      return sum / cnt
+    }
+    const centerLensDiff = diffFromStripe(70, 35, 90, 55)
+    const cornerLensDiff = diffFromStripe(2, 2, 22, 18)
+    assert.ok(
+      cornerLensDiff > 5 && cornerLensDiff > centerLensDiff * 2,
+      `Köşe yumuşatma farkı beklenenden küçük: corner=${cornerLensDiff}, center=${centerLensDiff}`
+    )
+    assert.ok(centerLensDiff < 2, `Merkez keskin kalmalı: ${centerLensDiff}`)
+    console.log(`[PASS] 28/${TOTAL_SUITES} Gerçek FFmpeg Optik Eşliği (Bleach Bypass, Anamorphic Streak, Lens Softness)`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {
