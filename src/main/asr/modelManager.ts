@@ -3,6 +3,7 @@ import { createWriteStream, existsSync, statSync } from 'fs'
 import { mkdir, rename, rm } from 'fs/promises'
 import { join } from 'path'
 import type { AsrModelId, AsrModelStatus } from '../../shared/types'
+import { verifyFileSha256 } from './checksum'
 
 export interface AsrModelCatalogEntry {
   id: AsrModelId
@@ -10,6 +11,7 @@ export interface AsrModelCatalogEntry {
   label: string
   sizeLabel: string
   url: string
+  sha256: string
 }
 
 export const ASR_MODELS_CATALOG: AsrModelCatalogEntry[] = [
@@ -18,21 +20,24 @@ export const ASR_MODELS_CATALOG: AsrModelCatalogEntry[] = [
     filename: 'ggml-base.bin',
     label: 'Base (Hızlı Taslak)',
     sizeLabel: '~142 MB',
-    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin'
+    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin',
+    sha256: '60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe'
   },
   {
     id: 'ggml-small',
     filename: 'ggml-small.bin',
     label: 'Small (Dengeli)',
     sizeLabel: '~466 MB',
-    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin'
+    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin',
+    sha256: '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b'
   },
   {
     id: 'ggml-large-v3-turbo-q5_0',
     filename: 'ggml-large-v3-turbo-q5_0.bin',
     label: 'Large v3 Turbo Q5 (Yüksek Doğruluk / Türkçe)',
     sizeLabel: '~574 MB',
-    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin'
+    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin',
+    sha256: '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2'
   }
 ]
 
@@ -144,6 +149,16 @@ export async function downloadAsrModel(
     } catch (streamErr) {
       ws.destroy()
       throw streamErr
+    }
+
+    onProgress(99, `${meta.label} SHA-256 ile doğrulanıyor…`)
+    const check = await verifyFileSha256(partPath, meta.sha256)
+    if (!check.ok) {
+      await cleanupPart()
+      return {
+        ok: false,
+        error: `Model SHA-256 doğrulaması başarısız (beklenen: ${check.expected.slice(0, 12)}…, alınan: ${check.actual.slice(0, 12)}…).`
+      }
     }
 
     await rename(partPath, finalPath)
