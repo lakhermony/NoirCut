@@ -68,6 +68,9 @@ uniform float u_hueVsSat[6];
 uniform float u_hueVsHue[6];
 uniform float u_hasLut;
 uniform float u_lutIntensity;
+uniform float u_lutSize;
+uniform vec3 u_domainMin;
+uniform vec3 u_domainMax;
 uniform float u_split;
 uniform float u_wipe;
 uniform float u_profile;
@@ -390,9 +393,12 @@ void main() {
   }
   c = clamp(mix(vec3(luma), c, effSat), 0.0, 1.0);
 
-  // 6) 3D LUT + Intensity
+  // 6) 3D LUT + Half-Texel Düzeltmesi + Intensity
   if (u_hasLut > 0.5 && u_lutIntensity > 0.001) {
-    vec3 lutColor = texture(u_lut, c).rgb;
+    vec3 domainScaled = clamp((c - u_domainMin) / max(u_domainMax - u_domainMin, vec3(1e-5)), 0.0, 1.0);
+    float lSize = max(u_lutSize, 2.0);
+    vec3 lutCoord = (domainScaled * (lSize - 1.0) + 0.5) / lSize;
+    vec3 lutColor = texture(u_lut, lutCoord).rgb;
     c = mix(c, lutColor, u_lutIntensity);
   }
 
@@ -1292,6 +1298,9 @@ export class WebGLColorEngine {
       'u_hueVsHue[0]',
       'u_hasLut',
       'u_lutIntensity',
+      'u_lutSize',
+      'u_domainMin',
+      'u_domainMax',
       'u_split',
       'u_wipe',
       'u_profile',
@@ -1519,36 +1528,82 @@ export class WebGLColorEngine {
     this.uploadedLutKey = key
 
     const gl = this.gl
+    // Eski dokuyu serbest bırakarak GPU bellek sızıntısını önle
+    if (this.lutTex) {
+      gl.deleteTexture(this.lutTex)
+    }
+    this.lutTex = gl.createTexture()!
     gl.activeTexture(gl.TEXTURE1)
     gl.bindTexture(gl.TEXTURE_3D, this.lutTex)
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
 
     if (!lut) {
       const id = new Uint8Array([
-        0, 0, 0, 255, 0, 0, 0, 255, 0, 255, 255, 0,
-        0, 0, 255, 255, 0, 255, 0, 255, 255, 255, 255, 255
+        0, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255, 255, 255, 0, 255,
+        0, 0, 255, 255, 255, 0, 255, 255, 0, 255, 255, 255, 255, 255, 255, 255
       ])
-      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB8, 2, 2, 2, 0, gl.RGB, gl.UNSIGNED_BYTE, id)
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 2, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, id)
       return
     }
 
-    const bytes = new Uint8Array(lut.data.length)
-    for (let i = 0; i < lut.data.length; i++) {
-      const v = lut.data[i]
-      bytes[i] = v <= 0 ? 0 : v >= 1 ? 255 : Math.round(v * 255)
+    const totalEntries = lut.size * lut.size * lut.size
+    const rgbaF32 = new Float32Array(totalEntries * 4)
+    for (let i = 0; i < totalEntries; i++) {
+      const s = i * 3
+      const d = i * 4
+      rgbaF32[d] = lut.data[s] ?? 0
+      rgbaF32[d + 1] = lut.data[s + 1] ?? 0
+      rgbaF32[d + 2] = lut.data[s + 2] ?? 0
+      rgbaF32[d + 3] = 1.0
+    }
+
+    // WebGL2 çekirdeğinde RGBA16F trilinear filtreleme desteklidir; desteklenmezse RGBA8 yedeği kullanılır
+    while (gl.getError() !== gl.NO_ERROR) {
+      // önceki hata bayraklarını temizle
     }
     gl.texImage3D(
       gl.TEXTURE_3D,
       0,
-      gl.RGB8,
+      gl.RGBA16F,
       lut.size,
       lut.size,
       lut.size,
       0,
-      gl.RGB,
-      gl.UNSIGNED_BYTE,
-      bytes
+      gl.RGBA,
+      gl.FLOAT,
+      rgbaF32
     )
+    if (gl.getError() !== gl.NO_ERROR) {
+      const bytes = new Uint8Array(totalEntries * 4)
+      for (let i = 0; i < totalEntries; i++) {
+        const s = i * 3
+        const d = i * 4
+        const r = lut.data[s] ?? 0
+        const g = lut.data[s + 1] ?? 0
+        const b = lut.data[s + 2] ?? 0
+        bytes[d] = r <= 0 ? 0 : r >= 1 ? 255 : Math.round(r * 255)
+        bytes[d + 1] = g <= 0 ? 0 : g >= 1 ? 255 : Math.round(g * 255)
+        bytes[d + 2] = b <= 0 ? 0 : b >= 1 ? 255 : Math.round(b * 255)
+        bytes[d + 3] = 255
+      }
+      gl.texImage3D(
+        gl.TEXTURE_3D,
+        0,
+        gl.RGBA8,
+        lut.size,
+        lut.size,
+        lut.size,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        bytes
+      )
+    }
   }
 
   private ensureCurves(grade: ColorGrade): boolean {
@@ -1814,10 +1869,11 @@ export class WebGLColorEngine {
     const hasHueVs =
       !areHueBandsNeutral(grade.hueVsSat) || !areHueBandsNeutral(grade.hueVsHue)
 
-    const lift = wheelToRgbOffset(grade.lift, 0.55, 0.35)
-    const gamma = wheelToRgbOffset(grade.gamma, 0.75, 0.6)
-    const gain = wheelToRgbOffset(grade.gain, 0.75, 0.6)
-    const offset = wheelToRgbOffset(grade.offset ?? neutralWheel(), 0.45, 0.35)
+    const bypassed = Boolean(grade.primaryBypass)
+    const lift = bypassed ? [0, 0, 0] : wheelToRgbOffset(grade.lift, 0.55, 0.35)
+    const gamma = bypassed ? [0, 0, 0] : wheelToRgbOffset(grade.gamma, 0.75, 0.6)
+    const gain = bypassed ? [0, 0, 0] : wheelToRgbOffset(grade.gain, 0.75, 0.6)
+    const offset = bypassed ? [0, 0, 0] : wheelToRgbOffset(grade.offset ?? neutralWheel(), 0.45, 0.35)
 
     const hSat = (grade.hueVsSat ?? defaultHueBands()).map((v) => v / 100)
     const hHue = (grade.hueVsHue ?? defaultHueBands()).map((v) => v / 100)
@@ -1844,8 +1900,13 @@ export class WebGLColorEngine {
     gl.uniform1f(this.loc['u_hasHueVs'], hasHueVs ? 1 : 0)
     gl.uniform1fv(this.loc['u_hueVsSat[0]'], new Float32Array(hSat))
     gl.uniform1fv(this.loc['u_hueVsHue[0]'], new Float32Array(hHue))
-    gl.uniform1f(this.loc['u_hasLut'], lut ? 1 : 0)
-    gl.uniform1f(this.loc['u_lutIntensity'], grade.lutIntensity / 100)
+    gl.uniform1f(this.loc['u_hasLut'], lut && !bypassed ? 1 : 0)
+    gl.uniform1f(this.loc['u_lutIntensity'], bypassed ? 0 : grade.lutIntensity / 100)
+    gl.uniform1f(this.loc['u_lutSize'], lut?.size ?? 2)
+    const dMin = lut?.domainMin ?? [0, 0, 0]
+    const dMax = lut?.domainMax ?? [1, 1, 1]
+    gl.uniform3f(this.loc['u_domainMin'], dMin[0], dMin[1], dMin[2])
+    gl.uniform3f(this.loc['u_domainMax'], dMax[0], dMax[1], dMax[2])
     gl.uniform1f(this.loc['u_split'], split ? 1 : 0)
     gl.uniform1f(this.loc['u_wipe'], wipePercent / 100)
     gl.uniform1f(this.loc['u_profile'], cameraProfileIndex(grade.cameraProfile))

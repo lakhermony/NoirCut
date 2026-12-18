@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 29
+const TOTAL_SUITES = 30
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -54,6 +54,8 @@ async function runAllTests() {
         join(ROOT, 'src/shared/analog-film.ts'),
         join(ROOT, 'src/shared/color.ts'),
         join(ROOT, 'src/shared/lut.ts'),
+        join(ROOT, 'src/shared/cubeLutParser.ts'),
+        join(ROOT, 'src/main/export/bakeGradeLut.ts'),
         join(ROOT, 'src/shared/noirfilm.ts'),
         join(ROOT, 'src/shared/beat-sync.ts'),
         join(ROOT, 'src/shared/motion-track.ts'),
@@ -1793,6 +1795,75 @@ async function runAllTests() {
     const lastPart = graphRes.filterParts[graphRes.filterParts.length - 1]
     assert.ok(lastPart.includes('loudnorm=I=-14:TP=-1.0:LRA=11[aout]'), 'loudnorm zincirin en sonunda yer almalı')
     console.log(`[PASS] 29/${TOTAL_SUITES} Ses Otomasyonu (Volume Keyframes), 48kHz Stereo IR WAV & FFmpeg Grafiği`)
+
+    // -------------------------------------------------------------------------
+    // 30) Standart .cube Ayrıştırıcı, Baked 3D LUT & FFmpeg Yol Kaçışı
+    // -------------------------------------------------------------------------
+    const { parseCubeLutStrict } = require(join(COMPILED_DIR, 'shared/cubeLutParser.js'))
+    const { bakeGradeLut, escapeFfmpegLutPath } = require(
+      join(COMPILED_DIR, 'main/export/bakeGradeLut.js')
+    )
+
+    // 1. Geçerli 17^3 .cube (yorum satırları ve özel DOMAIN_MIN/DOMAIN_MAX) ayrıştırma
+    const sz17 = 17
+    const cubeLines = [
+      '# NoirCut Test LUT',
+      'TITLE "Test Cinema 17"',
+      `LUT_3D_SIZE ${sz17}`,
+      'DOMAIN_MIN 0.0 0.0 0.0',
+      'DOMAIN_MAX 1.0 1.0 1.0',
+      ''
+    ]
+    for (let b = 0; b < sz17; b++) {
+      for (let g = 0; g < sz17; g++) {
+        for (let r = 0; r < sz17; r++) {
+          cubeLines.push(
+            `${(r / (sz17 - 1)).toFixed(6)} ${(g / (sz17 - 1)).toFixed(6)} ${(b / (sz17 - 1)).toFixed(6)}`
+          )
+        }
+      }
+    }
+    const parsed17 = parseCubeLutStrict(cubeLines.join('\n'), 'test-17', 'Fallback')
+    assert.equal(parsed17.size, 17)
+    assert.equal(parsed17.name, 'Test Cinema 17')
+    assert.equal(parsed17.rgbaFloat32.length, 17 * 17 * 17 * 4)
+
+    // Eksik satırlı bozuk .cube reddedilmeli
+    assert.throws(() => parseCubeLutStrict('LUT_3D_SIZE 17\n0 0 0\n1 1 1\n'), /uyuşmuyor/)
+    // 1D LUT reddedilmeli
+    assert.throws(() => parseCubeLutStrict('LUT_1D_SIZE 256\n0 0 0\n'), /1D LUT/)
+
+    // 2. Nötr LGG + Identity LUT çıktısı girdiyle <= 1e-4 hata payında eşit olmalı
+    const neutralG = defaultColorGrade()
+    const [nr, ng, nb] = evaluateColorGrade(0.35, 0.52, 0.78, neutralG, parsed17)
+    assert.ok(Math.abs(nr - 0.35) < 1e-4)
+    assert.ok(Math.abs(ng - 0.52) < 1e-4)
+    assert.ok(Math.abs(nb - 0.78) < 1e-4)
+
+    // Lift artırıldığında siyahlar (0,0,0) yükselmeli, beyazlar (1,1,1) sabit kalmalı
+    const liftedG = { ...defaultColorGrade(), lift: { x: 0, y: 0, l: 0.4 } }
+    const [lr0, lg0, lb0] = evaluateColorGrade(0, 0, 0, liftedG, null)
+    const [lr1, lg1, lb1] = evaluateColorGrade(1, 1, 1, liftedG, null)
+    assert.ok(lr0 > 0.05 && lg0 > 0.05 && lb0 > 0.05, 'Lift artırıldığında siyahlar yükselmeli')
+    assert.ok(Math.abs(lr1 - 1) < 1e-4 && Math.abs(lg1 - 1) < 1e-4 && Math.abs(lb1 - 1) < 1e-4, 'Beyazlar sabit kalmalı')
+
+    // Nötr grade için bakeGradeLut zero-overhead bypass dönmeli
+    const bypassRes = bakeGradeLut({ grade: neutralG, lut: null, outDir: TEMP_ROOT })
+    assert.equal(bypassRes.cubePath, null)
+    assert.equal(bypassRes.filterStr, null)
+
+    // Aktif grade için 33x33x33 .cube fırınlanıp geçerli lut3d filtresi üretmeli
+    const bakedRes = bakeGradeLut({ grade: liftedG, lut: parsed17, outDir: TEMP_ROOT })
+    assert.ok(bakedRes.cubePath && existsSync(bakedRes.cubePath))
+    assert.ok(bakedRes.filterStr && bakedRes.filterStr.includes('lut3d=file=') && bakedRes.filterStr.includes(':interp=trilinear'))
+
+    // 3. FFmpeg yol kaçış fonksiyonu (Linux & Windows)
+    assert.equal(escapeFfmpegLutPath('/tmp/noir cut/lut.cube'), '/tmp/noir cut/lut.cube')
+    assert.equal(
+      escapeFfmpegLutPath('C:\\Users\\Test\\AppData\\Local\\Temp\\lut.cube'),
+      'C\\:/Users/Test/AppData/Local/Temp/lut.cube'
+    )
+    console.log(`[PASS] 30/${TOTAL_SUITES} Standart .cube Ayrıştırıcı, Baked 3D LUT & FFmpeg Yol Kaçışı`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

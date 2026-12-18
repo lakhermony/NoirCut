@@ -389,4 +389,15 @@ export interface NoirCutApi {
   onAppRequestSaveBeforeQuit?: (cb: () => void) => () => void
   projectConfirmQuitSaved?: () => void
   audioReadIrWav?: (preset: string) => Promise<ArrayBuffer | null>
+  /** Kalıcı 3D LUT (.cube) depolama IPC kanalları */
+  gradeImportCubeLut?: () => Promise<{
+    ok: boolean
+    canceled?: boolean
+    lut?: Lut3D
+    storedPath?: string
+    name?: string
+    error?: string
+  }>
+  gradeListSavedLuts?: () => Promise<Array<{ name: string; storedPath: string }>>
+  gradeReadCubeLut?: (storedPath: string) => Promise<{ ok: boolean; lut?: Lut3D; error?: string }>
 }

@@ -20,6 +20,43 @@ export interface WheelValue {
   l: number
 }
 
+export interface ColorWheelValue {
+  r: number // -1.0 .. +1.0
+  g: number // -1.0 .. +1.0
+  b: number // -1.0 .. +1.0
+  master: number // -1.0 .. +1.0
+}
+
+export interface LutSettings {
+  enabled: boolean
+  name: string
+  storedPath: string
+  intensity: number // 0.0 .. 1.0
+}
+
+export interface PrimaryGradeSettings {
+  enabled: boolean
+  lift: ColorWheelValue
+  gamma: ColorWheelValue
+  gain: ColorWheelValue
+  lut: LutSettings | null
+}
+
+export const defaultColorWheelValue = (): ColorWheelValue => ({
+  r: 0,
+  g: 0,
+  b: 0,
+  master: 0
+})
+
+export const defaultPrimaryGradeSettings = (): PrimaryGradeSettings => ({
+  enabled: true,
+  lift: defaultColorWheelValue(),
+  gamma: defaultColorWheelValue(),
+  gain: defaultColorWheelValue(),
+  lut: null
+})
+
 export interface CurvePoint {
   x: number
   y: number
@@ -153,6 +190,34 @@ export interface ColorGrade {
   noirFilm?: NoirFilmConfig
   /** Analog Film Pass: fiziksel Halation + parlaklığa duyarlı film greni (FBO post-process) */
   analog?: AnalogFilmConfig
+  /** GRADE A/B Bypass: aktifken Primary Grade (Lift/Gamma/Gain) ve 3D LUT geçici olarak kapatılır */
+  primaryBypass?: boolean
+  /** Standartlaştırılmış Primary Grade + Kalıcı LUT ayarları (geriye dönük uyumlu) */
+  primaryGrade?: PrimaryGradeSettings
+}
+
+export function wheelValueToColorWheelValue(w: WheelValue): ColorWheelValue {
+  const [r, g, b] = wheelToRgbOffset(w, 1.0, 0)
+  return {
+    r: Math.max(-1, Math.min(1, r)),
+    g: Math.max(-1, Math.min(1, g)),
+    b: Math.max(-1, Math.min(1, b)),
+    master: Math.max(-1, Math.min(1, w.l))
+  }
+}
+
+export function normalizePrimaryGradeSettings(
+  partial?: Partial<PrimaryGradeSettings> | null
+): PrimaryGradeSettings {
+  const def = defaultPrimaryGradeSettings()
+  if (!partial) return def
+  return {
+    enabled: partial.enabled ?? def.enabled,
+    lift: { ...def.lift, ...(partial.lift ?? {}) },
+    gamma: { ...def.gamma, ...(partial.gamma ?? {}) },
+    gain: { ...def.gain, ...(partial.gain ?? {}) },
+    lut: partial.lut ? { ...partial.lut } : null
+  }
 }
 
 export const neutralWheel = (): WheelValue => ({ x: 0, y: 0, l: 0 })

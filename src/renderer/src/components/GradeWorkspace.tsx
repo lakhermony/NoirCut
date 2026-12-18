@@ -154,7 +154,10 @@ export default function GradeWorkspace({
   onApplyStill,
   onDeleteStill,
   onApplyGradeToTimeline,
-  onRegisterImportedLut
+  onRegisterImportedLut,
+  onBeginTransaction,
+  onCommitTransaction,
+  onAbortTransaction
 }: {
   media: MediaItem | null
   mediaItems: MediaItem[]
@@ -199,6 +202,9 @@ export default function GradeWorkspace({
   onDeleteStill?: (id: string) => void
   onApplyGradeToTimeline?: (g: ColorGrade) => void
   onRegisterImportedLut?: (lut: Lut3D) => void
+  onBeginTransaction?: (label: string) => void
+  onCommitTransaction?: () => void
+  onAbortTransaction?: () => void
 }) {
   const setWheel = (k: 'lift' | 'gamma' | 'gain' | 'offset') => (v: WheelValue) =>
     onGrade({ ...grade, [k]: v })
@@ -275,15 +281,30 @@ export default function GradeWorkspace({
                 Lift · Gamma · Gain · Offset
               </span>
             </div>
-            <button
-              type="button"
-              data-testid="grade-reset-btn"
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="primary-grade-bypass-btn"
+                onClick={() => onGrade({ ...grade, primaryBypass: !grade.primaryBypass })}
+                title="Primary Grade + 3D LUT A/B Bypass"
+                className={`rounded-full px-2 py-0.5 font-mono text-[8.5px] font-semibold transition ${
+                  grade.primaryBypass
+                    ? 'bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/45'
+                    : 'bg-white/5 text-white/65 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                {grade.primaryBypass ? 'BYPASS AÇIK' : 'A/B BYPASS'}
+              </button>
+              <button
+                type="button"
+                data-testid="grade-reset-btn"
               onClick={() => onGrade(defaultColorGrade())}
               title="Tüm renk ve LUT ayarlarını sıfırla"
               className="rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[9px] font-medium text-white/80 transition-all duration-200 hover:bg-white/[0.12] hover:text-white active:scale-95"
             >
               Tümünü Sıfırla
             </button>
+            </div>
           </div>
 
           {activeClip && (
@@ -304,6 +325,9 @@ export default function GradeWorkspace({
                 onGamma={setWheel('gamma')}
                 onGain={setWheel('gain')}
                 onOffset={setWheel('offset')}
+                onBeginTransaction={onBeginTransaction}
+                onCommitTransaction={onCommitTransaction}
+                onAbortTransaction={onAbortTransaction}
               />
             </div>
           </div>

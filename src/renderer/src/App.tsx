@@ -541,9 +541,12 @@ export default function App() {
   }, [activeGrade.lutId, customLuts])
 
   const handleImportLut = useCallback(async () => {
-    if (!window.noircut?.importLut) return
-    const res = await window.noircut.importLut()
-    if (res.canceled) return
+    const res = window.noircut?.gradeImportCubeLut
+      ? await window.noircut.gradeImportCubeLut()
+      : window.noircut?.importLut
+        ? await window.noircut.importLut()
+        : null
+    if (!res || res.canceled) return
     if (res.error) {
       alert(`LUT içe aktarılamadı: ${res.error}`)
       return
@@ -553,7 +556,7 @@ export default function App() {
       setCustomLuts((prev) => ({ ...prev, [imported.id]: imported }))
       updateActiveGrade({ ...activeGrade, lutId: imported.id })
     }
-  }, [activeGrade, updateActiveGrade])
+  }, [activeGrade, setCustomLuts, updateActiveGrade])
 
   // Playhead konumundan klip bölme (Razor / C)
   const cut = useCallback(() => {
@@ -3582,6 +3585,9 @@ export default function App() {
           onDeleteStill={handleDeleteStill}
           onApplyGradeToTimeline={applyGradeToAllV1}
           onRegisterImportedLut={registerImportedLut}
+          onBeginTransaction={history.beginTransaction}
+          onCommitTransaction={history.commitTransaction}
+          onAbortTransaction={history.abortTransaction}
         />
         </div>
       ) : tab === 'EXPORT' ? (

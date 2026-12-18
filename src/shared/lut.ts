@@ -9,6 +9,9 @@ export interface Lut3D {
   size: number
   /** Düz RGB dizisi: [r, g, b, ...], uzunluk = size^3 * 3, değerler 0..1 */
   data: number[]
+  domainMin?: [number, number, number]
+  domainMax?: [number, number, number]
+  storedPath?: string
   isBuiltIn?: boolean
   previewColors?: [string, string]
   previewGradient?: string

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import type { WheelValue } from '../../../shared/color'
+import { wheelToRgbOffset, type WheelValue } from '../../../shared/color'
 
 const HEX_CLIP = 'polygon(50% 0%, 93.3% 25%, 93.3% 75%, 50% 100%, 6.7% 75%, 6.7% 25%)'
 const SQRT3 = Math.sqrt(3)
@@ -10,36 +10,61 @@ export default function ColorWheel({
   value,
   onChange,
   size = 104,
-  hideSlider = false
+  hideSlider = false,
+  onBeginTransaction,
+  onCommitTransaction,
+  onAbortTransaction
 }: {
   label: string
   value: WheelValue
   onChange: (v: WheelValue) => void
   size?: number
   hideSlider?: boolean
+  onBeginTransaction?: (label: string) => void
+  onCommitTransaction?: () => void
+  onAbortTransaction?: () => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const draggingRef = useRef(false)
+  const lastClientRef = useRef<{ x: number; y: number } | null>(null)
   const [dragging, setDragging] = useState(false)
 
-  const move = (e: React.PointerEvent) => {
-    const el = ref.current
-    if (!el) return
-    const r = el.getBoundingClientRect()
-    if (r.width === 0 || r.height === 0) return
-    let x = ((e.clientX - r.left) / r.width) * 2 - 1
-    let y = ((e.clientY - r.top) / r.height) * 2 - 1
-    // Düzgün altıgen sınır kısıtlaması (birim altıgen normu <= 1)
+  const clampToHex = (xRaw: number, yRaw: number): [number, number] => {
+    let x = xRaw
+    let y = yRaw
     const hexNorm = Math.max(Math.abs(x) / (SQRT3 / 2), Math.abs(x) / SQRT3 + Math.abs(y))
     if (hexNorm > HEX_RADIUS) {
       const scale = HEX_RADIUS / hexNorm
       x *= scale
       y *= scale
     }
+    return [Math.max(-1, Math.min(1, x / HEX_RADIUS)), Math.max(-1, Math.min(1, y / HEX_RADIUS))]
+  }
+
+  const move = (e: React.PointerEvent) => {
+    const el = ref.current
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    if (r.width === 0 || r.height === 0) return
+
+    // Shift basılıyken 4x hassas kontrol (fine control)
+    if (e.shiftKey && lastClientRef.current) {
+      const dx = ((e.clientX - lastClientRef.current.x) / r.width) * 2 * 0.25
+      const dy = ((e.clientY - lastClientRef.current.y) / r.height) * 2 * 0.25
+      lastClientRef.current = { x: e.clientX, y: e.clientY }
+      const [nx, ny] = clampToHex(value.x * HEX_RADIUS + dx, value.y * HEX_RADIUS + dy)
+      onChange({ ...value, x: nx, y: ny })
+      return
+    }
+
+    lastClientRef.current = { x: e.clientX, y: e.clientY }
+    const x = ((e.clientX - r.left) / r.width) * 2 - 1
+    const y = ((e.clientY - r.top) / r.height) * 2 - 1
+    const [nx, ny] = clampToHex(x, y)
     onChange({
       ...value,
-      x: Math.max(-1, Math.min(1, x / HEX_RADIUS)),
-      y: Math.max(-1, Math.min(1, y / HEX_RADIUS))
+      x: nx,
+      y: ny
     })
   }
 
@@ -52,14 +77,29 @@ export default function ColorWheel({
       // ignore if capture unsupported
     }
     draggingRef.current = true
+    lastClientRef.current = { x: e.clientX, y: e.clientY }
     setDragging(true)
+    onBeginTransaction?.('Renk Düzenleme')
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && draggingRef.current) {
+        ev.preventDefault()
+        draggingRef.current = false
+        lastClientRef.current = null
+        setDragging(false)
+        onAbortTransaction?.()
+        window.removeEventListener('keydown', onKeyDown, true)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
     move(e)
   }
 
   const up = (e: React.PointerEvent) => {
     if (!draggingRef.current) return
     draggingRef.current = false
+    lastClientRef.current = null
     setDragging(false)
+    onCommitTransaction?.()
     try {
       ;(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
     } catch {
@@ -194,7 +234,10 @@ export function HoneycombColorWheels({
   onLift,
   onGamma,
   onGain,
-  onOffset
+  onOffset,
+  onBeginTransaction,
+  onCommitTransaction,
+  onAbortTransaction
 }: {
   lift: WheelValue
   gamma: WheelValue
@@ -204,6 +247,9 @@ export function HoneycombColorWheels({
   onGamma: (v: WheelValue) => void
   onGain: (v: WheelValue) => void
   onOffset?: (v: WheelValue) => void
+  onBeginTransaction?: (label: string) => void
+  onCommitTransaction?: () => void
+  onAbortTransaction?: () => void
 }) {
   const rows: Array<{
     key: string
@@ -225,28 +271,28 @@ export function HoneycombColorWheels({
       {offset && onOffset ? (
         <div className="relative mx-auto h-[176px] w-[282px]">
           <div className="absolute left-0 top-0">
-            <ColorWheel label="Lift" value={lift} onChange={onLift} size={96} hideSlider />
+            <ColorWheel label="Lift" value={lift} onChange={onLift} size={96} hideSlider onBeginTransaction={onBeginTransaction} onCommitTransaction={onCommitTransaction} onAbortTransaction={onAbortTransaction} />
           </div>
           <div className="absolute left-[88px] top-0">
-            <ColorWheel label="Gamma" value={gamma} onChange={onGamma} size={96} hideSlider />
+            <ColorWheel label="Gamma" value={gamma} onChange={onGamma} size={96} hideSlider onBeginTransaction={onBeginTransaction} onCommitTransaction={onCommitTransaction} onAbortTransaction={onAbortTransaction} />
           </div>
           <div className="absolute left-[44px] top-[76px]">
-            <ColorWheel label="Gain" value={gain} onChange={onGain} size={96} hideSlider />
+            <ColorWheel label="Gain" value={gain} onChange={onGain} size={96} hideSlider onBeginTransaction={onBeginTransaction} onCommitTransaction={onCommitTransaction} onAbortTransaction={onAbortTransaction} />
           </div>
           <div className="absolute left-[182px] top-[38px]">
-            <ColorWheel label="Offset" value={offset} onChange={onOffset} size={96} hideSlider />
+            <ColorWheel label="Offset" value={offset} onChange={onOffset} size={96} hideSlider onBeginTransaction={onBeginTransaction} onCommitTransaction={onCommitTransaction} onAbortTransaction={onAbortTransaction} />
           </div>
         </div>
       ) : (
         <div className="relative mx-auto h-[186px] w-[198px]">
           <div className="absolute left-0 top-0">
-            <ColorWheel label="Lift" value={lift} onChange={onLift} size={104} hideSlider />
+            <ColorWheel label="Lift" value={lift} onChange={onLift} size={104} hideSlider onBeginTransaction={onBeginTransaction} onCommitTransaction={onCommitTransaction} onAbortTransaction={onAbortTransaction} />
           </div>
           <div className="absolute left-[94px] top-0">
-            <ColorWheel label="Gamma" value={gamma} onChange={onGamma} size={104} hideSlider />
+            <ColorWheel label="Gamma" value={gamma} onChange={onGamma} size={104} hideSlider onBeginTransaction={onBeginTransaction} onCommitTransaction={onCommitTransaction} onAbortTransaction={onAbortTransaction} />
           </div>
           <div className="absolute left-[47px] top-[82px]">
-            <ColorWheel label="Gain" value={gain} onChange={onGain} size={104} hideSlider />
+            <ColorWheel label="Gain" value={gain} onChange={onGain} size={104} hideSlider onBeginTransaction={onBeginTransaction} onCommitTransaction={onCommitTransaction} onAbortTransaction={onAbortTransaction} />
           </div>
         </div>
       )}
@@ -257,37 +303,46 @@ export function HoneycombColorWheels({
           const pct = ((r.value.l + 1) / 2) * 100
           const startPct = Math.min(50, pct)
           const endPct = Math.max(50, pct)
+          const [rr, gg, bb] = wheelToRgbOffset(r.value, 0.75, 0.6)
           return (
-            <div key={r.key} className="flex items-center gap-2">
-              <span className="w-[54px] shrink-0 font-mono text-[9px] text-[var(--text-muted)]">
-                {r.label}
-              </span>
-              <input
-                data-testid={`wheel-luma-${r.key}`}
-                type="range"
-                min={-1}
-                max={1}
-                step={0.01}
-                value={r.value.l}
-                onDoubleClick={() => r.onChange({ ...r.value, l: 0 })}
-                onChange={(e) => r.onChange({ ...r.value, l: parseFloat(e.target.value) })}
-                className="min-w-0 flex-1"
-                style={{
-                  background: `linear-gradient(90deg, rgba(255,255,255,0.08) 0%, rgba(255,255,255,0.08) ${startPct}%, var(--accent) ${startPct}%, var(--accent) ${endPct}%, rgba(255,255,255,0.08) ${endPct}%, rgba(255,255,255,0.08) 100%)`
-                }}
-              />
-              <span className="w-8 shrink-0 text-right font-mono text-[9px] text-white/75">
-                {r.value.l > 0 ? `+${r.value.l.toFixed(2)}` : r.value.l.toFixed(2)}
-              </span>
-              <button
-                type="button"
-                onClick={() => r.onChange({ ...r.value, l: 0 })}
-                disabled={Math.abs(r.value.l) <= 0.001}
-                title={`${r.label} Sıfırla`}
-                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[9px] text-[var(--text-muted)] transition-all duration-200 hover:bg-white/10 hover:text-white disabled:opacity-20"
-              >
-                ↺
-              </button>
+            <div key={r.key} className="space-y-0.5">
+              <div className="flex items-center gap-2">
+                <span className="w-[54px] shrink-0 font-mono text-[9px] text-[var(--text-muted)]">
+                  {r.label}
+                </span>
+                <input
+                  data-testid={`wheel-luma-${r.key}`}
+                  type="range"
+                  min={-1}
+                  max={1}
+                  step={0.01}
+                  value={r.value.l}
+                  onDoubleClick={() => r.onChange({ ...r.value, l: 0 })}
+                  onChange={(e) => r.onChange({ ...r.value, l: parseFloat(e.target.value) })}
+                  className="min-w-0 flex-1"
+                  style={{
+                    background: `linear-gradient(90deg, rgba(255,255,255,0.08) 0%, rgba(255,255,255,0.08) ${startPct}%, var(--accent) ${startPct}%, var(--accent) ${endPct}%, rgba(255,255,255,0.08) ${endPct}%, rgba(255,255,255,0.08) 100%)`
+                  }}
+                />
+                <span className="w-8 shrink-0 text-right font-mono text-[9px] text-white/75">
+                  {r.value.l > 0 ? `+${r.value.l.toFixed(2)}` : r.value.l.toFixed(2)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => r.onChange({ ...r.value, l: 0 })}
+                  disabled={Math.abs(r.value.l) <= 0.001}
+                  title={`${r.label} Sıfırla`}
+                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[9px] text-[var(--text-muted)] transition-all duration-200 hover:bg-white/10 hover:text-white disabled:opacity-20"
+                >
+                  ↺
+                </button>
+              </div>
+              <div className="flex justify-end gap-2 pr-6 font-mono text-[8px] text-white/40">
+                <span className="text-rose-300/75">R {rr >= 0 ? `+${rr.toFixed(2)}` : rr.toFixed(2)}</span>
+                <span className="text-emerald-300/75">G {gg >= 0 ? `+${gg.toFixed(2)}` : gg.toFixed(2)}</span>
+                <span className="text-sky-300/75">B {bb >= 0 ? `+${bb.toFixed(2)}` : bb.toFixed(2)}</span>
+                <span className="text-white/60">Y {r.value.l >= 0 ? `+${r.value.l.toFixed(2)}` : r.value.l.toFixed(2)}</span>
+              </div>
             </div>
           )
         })}

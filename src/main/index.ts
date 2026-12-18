@@ -63,6 +63,7 @@ import {
   quitAndInstallAppUpdate
 } from './updater'
 import { assertNoUpdaterArgs } from './updater-state'
+import { parseCubeLutStrict } from '../shared/cubeLutParser'
 import { cancelActiveTranscription, transcribeMediaFile } from './transcribe/transcribe-service'
 import {
   detectAudioTransients,
@@ -619,6 +620,92 @@ app.whenReady().then(async () => {
       }
     }
     return null
+  })
+
+  const getLutsStorageDir = () => join(app.getPath('userData'), 'luts')
+
+  ipcMain.handle('grade:importCubeLut', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const opts: Electron.OpenDialogOptions = {
+      title: '3D LUT (.cube) İçe Aktar',
+      properties: ['openFile'],
+      filters: [{ name: '3D LUT (.cube)', extensions: ['cube'] }]
+    }
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    if (res.canceled || res.filePaths.length === 0) return { ok: false, canceled: true }
+
+    try {
+      const srcPath = res.filePaths[0]
+      const raw = await readFile(srcPath, 'utf-8')
+      const baseName = basename(srcPath).replace(/\.cube$/i, '') || 'Custom-LUT'
+      const safeId = `lut_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+      const parsed = parseCubeLutStrict(raw, safeId, baseName)
+
+      const lutsDir = getLutsStorageDir()
+      await mkdir(lutsDir, { recursive: true })
+      const safeFile = `${baseName.replace(/[^a-zA-Z0-9_-]/g, '_')}_${Date.now().toString(36)}.cube`
+      const storedPath = join(lutsDir, safeFile)
+      await writeFile(storedPath, raw, 'utf-8')
+
+      return {
+        ok: true,
+        storedPath,
+        name: parsed.name,
+        lut: {
+          id: parsed.id,
+          name: parsed.name,
+          size: parsed.size,
+          data: parsed.data,
+          domainMin: parsed.domainMin,
+          domainMax: parsed.domainMax,
+          storedPath
+        }
+      }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  ipcMain.handle('grade:listSavedLuts', async () => {
+    try {
+      const lutsDir = getLutsStorageDir()
+      if (!existsSync(lutsDir)) return []
+      const { readdir } = await import('fs/promises')
+      const files = await readdir(lutsDir)
+      return files
+        .filter((f) => f.toLowerCase().endsWith('.cube'))
+        .map((f) => ({
+          name: f.replace(/\.cube$/i, ''),
+          storedPath: join(lutsDir, f)
+        }))
+    } catch {
+      return []
+    }
+  })
+
+  ipcMain.handle('grade:readCubeLut', async (_e, storedPath: string) => {
+    try {
+      if (!storedPath || !existsSync(storedPath)) {
+        return { ok: false, error: 'LUT dosyası bulunamadı.' }
+      }
+      const raw = await readFile(storedPath, 'utf-8')
+      const name = basename(storedPath).replace(/\.cube$/i, '') || 'LUT'
+      const parsed = parseCubeLutStrict(raw, `lut_${name}`, name)
+      return {
+        ok: true,
+        lut: {
+          id: parsed.id,
+          name: parsed.name,
+          size: parsed.size,
+          data: parsed.data,
+          domainMin: parsed.domainMin,
+          domainMax: parsed.domainMax,
+          storedPath
+        }
+      }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
   })
 
   ipcMain.handle('app:version', () => app.getVersion())
