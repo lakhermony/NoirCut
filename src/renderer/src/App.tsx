@@ -57,6 +57,7 @@ import {
   type SubtitleStyleConfig,
   type TimelineClip
 } from '../../shared/timeline'
+import { splitKeyframesAt } from '../../shared/audioAutomation'
 import { createDefaultProjectDocument } from '../../shared/history-core'
 import type { NoirCutProject } from '../../shared/project'
 import {
@@ -597,11 +598,18 @@ export default function App() {
           : undefined
         const rightLinkedId =
           c.linkedClipId && rightIdMap.has(c.linkedClipId) ? rightIdMap.get(c.linkedClipId)! : null
+        const volSplit =
+          c.volumeKeyframes && c.volumeKeyframes.length > 0
+            ? splitKeyframesAt(c.volumeKeyframes, leftDur, c.gainDb)
+            : null
         const left: TimelineClip = {
           ...c,
           duration: leftDur,
           fadeIn: Math.min(c.fadeIn, leftDur),
           fadeOut: 0,
+          fadeInSec: c.fadeInSec !== undefined ? Math.min(c.fadeInSec, leftDur) : undefined,
+          fadeOutSec: c.fadeOutSec !== undefined ? 0 : undefined,
+          ...(volSplit ? { volumeKeyframes: volSplit.left } : {}),
           grade: c.grade ? cloneColorGrade(c.grade) : undefined,
           transform: c.transform ? { ...c.transform } : undefined,
           keyframes: leftKfs
@@ -614,6 +622,9 @@ export default function App() {
           duration: rightDur,
           fadeIn: 0,
           fadeOut: Math.min(c.fadeOut, rightDur),
+          fadeInSec: c.fadeInSec !== undefined ? 0 : undefined,
+          fadeOutSec: c.fadeOutSec !== undefined ? Math.min(c.fadeOutSec, rightDur) : undefined,
+          ...(volSplit ? { volumeKeyframes: volSplit.right } : {}),
           grade: c.grade ? cloneColorGrade(c.grade) : undefined,
           transform: c.transform ? { ...c.transform } : undefined,
           keyframes: rightKfs,
@@ -825,11 +836,18 @@ export default function App() {
             : undefined
           const rightLinkedId =
             c.linkedClipId && rightIdMap.has(c.linkedClipId) ? rightIdMap.get(c.linkedClipId)! : null
+          const volSplit =
+            c.volumeKeyframes && c.volumeKeyframes.length > 0
+              ? splitKeyframesAt(c.volumeKeyframes, leftDur, c.gainDb)
+              : null
           const left: TimelineClip = {
             ...c,
             duration: leftDur,
             fadeIn: Math.min(c.fadeIn, leftDur),
             fadeOut: 0,
+            fadeInSec: c.fadeInSec !== undefined ? Math.min(c.fadeInSec, leftDur) : undefined,
+            fadeOutSec: c.fadeOutSec !== undefined ? 0 : undefined,
+            ...(volSplit ? { volumeKeyframes: volSplit.left } : {}),
             grade: c.grade ? cloneColorGrade(c.grade) : undefined,
             transform: c.transform ? { ...c.transform } : undefined,
             keyframes: leftKfs
@@ -842,6 +860,9 @@ export default function App() {
             duration: rightDur,
             fadeIn: 0,
             fadeOut: Math.min(c.fadeOut, rightDur),
+            fadeInSec: c.fadeInSec !== undefined ? 0 : undefined,
+            fadeOutSec: c.fadeOutSec !== undefined ? Math.min(c.fadeOutSec, rightDur) : undefined,
+            ...(volSplit ? { volumeKeyframes: volSplit.right } : {}),
             grade: c.grade ? cloneColorGrade(c.grade) : undefined,
             transform: c.transform ? { ...c.transform } : undefined,
             keyframes: rightKfs,

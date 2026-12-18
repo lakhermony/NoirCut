@@ -599,6 +599,28 @@ app.whenReady().then(async () => {
     win.close()
   })
 
+  ipcMain.handle('audio:read-ir', async (_e, preset: string) => {
+    const safePreset = String(preset || '').replace(/[^a-z0-9_]/gi, '')
+    if (!safePreset) return null
+    const fileName = `${safePreset}.wav`
+    const candidates = [
+      join(process.resourcesPath ?? '', 'audio', 'ir', fileName),
+      join(app.getAppPath(), 'resources', 'audio', 'ir', fileName),
+      join(process.cwd(), 'resources', 'audio', 'ir', fileName)
+    ]
+    for (const p of candidates) {
+      if (p && existsSync(p)) {
+        try {
+          const buf = await readFile(p)
+          return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
+        } catch {
+          // sonraki adayı dene
+        }
+      }
+    }
+    return null
+  })
+
   ipcMain.handle('app:version', () => app.getVersion())
   ipcMain.handle('app:licenses', async () => {
     const baseDir = app.isPackaged ? process.resourcesPath : app.getAppPath()

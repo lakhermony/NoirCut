@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 28
+const TOTAL_SUITES = 29
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -49,6 +49,8 @@ async function runAllTests() {
         join(ROOT, 'src/core/clip-ops.ts'),
         join(ROOT, 'src/core/legacy-adapter.ts'),
         join(ROOT, 'src/shared/timeline.ts'),
+        join(ROOT, 'src/shared/audioAutomation.ts'),
+        join(ROOT, 'src/main/export/compileAudioFilterGraph.ts'),
         join(ROOT, 'src/shared/analog-film.ts'),
         join(ROOT, 'src/shared/color.ts'),
         join(ROOT, 'src/shared/lut.ts'),
@@ -1678,6 +1680,119 @@ async function runAllTests() {
 
     await clearRecoverySession(testProjId, recBaseDir)
     console.log(`[PASS] 28/${TOTAL_SUITES} Çökme Kurtarma (Yarım WAL Journal Replay & Bozuk Snapshot Yedeği)`)
+
+    // -------------------------------------------------------------------------
+    // 29) Ses Otomasyonu (Volume Keyframes), 48kHz Stereo IR WAV & FFmpeg Grafiği
+    // -------------------------------------------------------------------------
+    const {
+      AUDIO_RACK_PRESETS,
+      dbToLinear,
+      evaluateGainDbAt: evalVolDbAt,
+      linearToDb,
+      splitKeyframesAt
+    } = require(join(COMPILED_DIR, 'shared/audioAutomation.js'))
+    const { compileAudioFilterGraph } = require(
+      join(COMPILED_DIR, 'main/export/compileAudioFilterGraph.js')
+    )
+
+    // 1. 4 adet 48 kHz 16-bit stereo PCM IR .wav doğrulaması
+    for (const irName of ['small_room.wav', 'dark_corridor.wav', 'concrete_hall.wav', 'cinema_plate.wav']) {
+      const irPath = join(ROOT, 'resources', 'audio', 'ir', irName)
+      assert.equal(existsSync(irPath), true, `${irName} bulunamadı`)
+      const buf = readFileSync(irPath)
+      assert.equal(buf.toString('ascii', 0, 4), 'RIFF')
+      assert.equal(buf.toString('ascii', 8, 12), 'WAVE')
+      assert.equal(buf.readUInt16LE(20), 1) // PCM
+      assert.equal(buf.readUInt16LE(22), 2) // Stereo
+      assert.equal(buf.readUInt32LE(24), 48000) // 48 kHz
+      assert.equal(buf.readUInt16LE(34), 16) // 16-bit
+    }
+
+    // 2. dbToLinear, linearToDb & evaluateGainDbAt (linear / easeInOut / hold / -60 dB mute)
+    assert.equal(dbToLinear(-60), 0)
+    assert.equal(dbToLinear(-75), 0)
+    assert.ok(Math.abs(dbToLinear(0) - 1) < 1e-6)
+    assert.equal(linearToDb(0), -60)
+
+    const kfsLinear = [
+      { id: 'k1', timeSec: 0, gainDb: -12, easing: 'linear' },
+      { id: 'k2', timeSec: 2, gainDb: 0, easing: 'linear' }
+    ]
+    assert.ok(Math.abs(evalVolDbAt(kfsLinear, 1, 0) - -6) < 1e-4)
+
+    const kfsEase = [
+      { id: 'k1', timeSec: 0, gainDb: -10, easing: 'easeInOut' },
+      { id: 'k2', timeSec: 2, gainDb: 0, easing: 'linear' }
+    ]
+    assert.ok(Math.abs(evalVolDbAt(kfsEase, 1, 0) - -5) < 1e-4)
+    assert.ok(evalVolDbAt(kfsEase, 0.5, 0) > -10 && evalVolDbAt(kfsEase, 0.5, 0) < -7.5)
+
+    const kfsHold = [
+      { id: 'k1', timeSec: 0, gainDb: -12, easing: 'hold' },
+      { id: 'k2', timeSec: 2, gainDb: 0, easing: 'linear' }
+    ]
+    assert.equal(evalVolDbAt(kfsHold, 1.9, 0), -12)
+    assert.equal(evalVolDbAt(kfsHold, 2.0, 0), 0)
+
+    // 3. splitKeyframesAt: iki keyframe ortasından klip bölündüğünde sol bitiş === sağ başlangıç
+    const volSplitRes = splitKeyframesAt(kfsLinear, 1.0, 0)
+    const leftEndDb = volSplitRes.left[volSplitRes.left.length - 1].gainDb
+    const rightStartDb = volSplitRes.right[0].gainDb
+    assert.equal(leftEndDb, -6)
+    assert.equal(rightStartDb, -6)
+    assert.equal(volSplitRes.right[0].timeSec, 0)
+    assert.equal(volSplitRes.right[1].timeSec, 1)
+
+    // 4. compileAudioFilterGraph: normalize=0, IR girdi indeksi [2:a]afir ve loudnorm sonda
+    const presetRack = AUDIO_RACK_PRESETS.find((p) => p.id === 'dark-corridor').rack
+    const graphRes = compileAudioFilterGraph({
+      tracks: [
+        {
+          inputLabel: '[0:a]',
+          clip: {
+            id: 'a1',
+            mediaId: 'm1',
+            name: 'Diyalog',
+            lane: 'A1',
+            start: 0,
+            in: 0,
+            duration: 4,
+            gainDb: 0,
+            fadeIn: 0,
+            fadeOut: 0,
+            audioDetached: false,
+            volumeKeyframes: kfsLinear,
+            audioFx: presetRack
+          }
+        },
+        {
+          inputLabel: '[1:a]',
+          clip: {
+            id: 'a2',
+            mediaId: 'm2',
+            name: 'Müzik',
+            lane: 'A2',
+            start: 0,
+            in: 0,
+            duration: 4,
+            gainDb: -6,
+            fadeIn: 0.5,
+            fadeOut: 0.5,
+            audioDetached: false
+          }
+        }
+      ],
+      irInputMap: { dark_corridor: 2 },
+      masterGainDb: 0,
+      loudnormFilter: 'loudnorm=I=-14:TP=-1.0:LRA=11',
+      outLabel: '[aout]'
+    })
+    const fullGraphStr = graphRes.filterParts.join(';')
+    assert.ok(fullGraphStr.includes('normalize=0'), 'amix içinde normalize=0 bulunmalı')
+    assert.ok(fullGraphStr.includes('[2:a]afir=dry=0:wet=10'), 'IR girdi indeksi [2:a] afir ile bağlanmalı')
+    const lastPart = graphRes.filterParts[graphRes.filterParts.length - 1]
+    assert.ok(lastPart.includes('loudnorm=I=-14:TP=-1.0:LRA=11[aout]'), 'loudnorm zincirin en sonunda yer almalı')
+    console.log(`[PASS] 29/${TOTAL_SUITES} Ses Otomasyonu (Volume Keyframes), 48kHz Stereo IR WAV & FFmpeg Grafiği`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

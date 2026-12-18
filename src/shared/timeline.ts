@@ -6,6 +6,11 @@
  * Saf fonksiyonlar içerir; Electron/DOM'a bağımlı değildir.
  */
 
+import {
+  evaluateGainDbAt as evalVolKeyframesDbAt,
+  type AudioFxRack,
+  type VolumeKeyframe
+} from './audioAutomation'
 import type { ColorGrade } from './color'
 import type { CreditConfig } from './credits'
 import type { EffectClip, EffectInstance } from './effects'
@@ -526,8 +531,15 @@ export interface TimelineClip {
   transitionEasing?: KeyframeEasing
   /** EDIT Inspector: Kare Dondurma (Freeze Frame) için kaynak zamanı */
   freezeAtSourceTime?: number | null
-  /** TIMELINE: Ses seviyesi rubberband keyframe noktaları */
+  /** TIMELINE: Ses seviyesi rubberband keyframe noktaları (eski uyumluluk) */
   gainKeyframes?: GainKeyframe[]
+  /** TIMELINE: Eğri tabanlı ses seviyesi keyframe noktaları (linear | easeInOut | hold) */
+  volumeKeyframes?: VolumeKeyframe[]
+  /** TIMELINE: Bağıl Fade In / Fade Out süreleri (saniye) */
+  fadeInSec?: number
+  fadeOutSec?: number
+  /** Web Audio <-> FFmpeg eşleşmeli EQ, Compressor, Convolution Reverb rafı */
+  audioFx?: AudioFxRack
   /** EDIT / COLOR: Power Window / Blur / Mosaic / Vignette maskesi */
   mask?: ClipMask
   /** EDIT Workspace: Ses sağ/sol dengesi (-100 Sol .. +100 Sağ, varsayılan 0) */
@@ -860,31 +872,47 @@ export function dbToGain(db: number): number {
 
 const clamp01 = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x)
 
+export function getClipVolumeKeyframes(c: Pick<TimelineClip, 'volumeKeyframes' | 'gainKeyframes'>): VolumeKeyframe[] {
+  if (c.volumeKeyframes && c.volumeKeyframes.length > 0) {
+    return c.volumeKeyframes
+  }
+  if (c.gainKeyframes && c.gainKeyframes.length > 0) {
+    return c.gainKeyframes.map((k) => ({
+      id: k.id,
+      timeSec: k.time,
+      gainDb: k.db,
+      easing: 'linear' as const
+    }))
+  }
+  return []
+}
+
+export function getClipFadeInSec(c: Pick<TimelineClip, 'fadeIn' | 'fadeInSec'>): number {
+  return Math.max(0, c.fadeInSec ?? c.fadeIn ?? 0)
+}
+
+export function getClipFadeOutSec(c: Pick<TimelineClip, 'fadeOut' | 'fadeOutSec'>): number {
+  return Math.max(0, c.fadeOutSec ?? c.fadeOut ?? 0)
+}
+
 /** Fade in/out zarfı (0..1). `local` = klibin başından itibaren saniye. Doğrusal (FFmpeg afade ile aynı). */
-export function fadeGain(c: Pick<TimelineClip, 'fadeIn' | 'fadeOut' | 'duration'>, local: number): number {
+export function fadeGain(
+  c: Pick<TimelineClip, 'fadeIn' | 'fadeOut' | 'fadeInSec' | 'fadeOutSec' | 'duration'>,
+  local: number
+): number {
   let g = 1
-  if (c.fadeIn > 0) g *= clamp01(local / c.fadeIn)
-  if (c.fadeOut > 0) g *= clamp01((c.duration - local) / c.fadeOut)
+  const fi = getClipFadeInSec(c)
+  const fo = getClipFadeOutSec(c)
+  if (fi > 0) g *= clamp01(local / fi)
+  if (fo > 0) g *= clamp01((c.duration - local) / fo)
   return g
 }
 
-/** Klibin belirli bir yerel zamandaki dB kazancını hesaplar (rubberband keyframe destekli). */
+/** Klibin belirli bir yerel zamandaki dB kazancını hesaplar (volumeKeyframes / gainKeyframes destekli). */
 export function evaluateGainDbAt(c: TimelineClip, local: number): number {
-  const kfs = c.gainKeyframes
-  if (!kfs || kfs.length === 0) return c.gainDb
-  const sorted = [...kfs].sort((a, b) => a.time - b.time)
-  if (local <= sorted[0].time) return sorted[0].db
-  const last = sorted[sorted.length - 1]
-  if (local >= last.time) return last.db
-  for (let i = 0; i < sorted.length - 1; i++) {
-    const a = sorted[i]
-    const b = sorted[i + 1]
-    if (local >= a.time && local <= b.time) {
-      const span = b.time - a.time
-      if (span <= 1e-6) return b.db
-      const u = (local - a.time) / span
-      return a.db + (b.db - a.db) * u
-    }
+  const vkfs = getClipVolumeKeyframes(c)
+  if (vkfs.length > 0) {
+    return evalVolKeyframesDbAt(vkfs, local, c.gainDb)
   }
   return c.gainDb
 }

@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react'
 import {
+  AUDIO_RACK_PRESETS,
+  defaultAudioFxRack,
+  normalizeAudioFxRack,
+  type AudioFxRack,
+  type AudioIrPreset
+} from '../../../shared/audioAutomation'
+import {
   MAX_DB,
   MIN_DB,
   NOIR_SOUNDSCAPE_PRESETS,
@@ -93,6 +100,18 @@ export default function AudioWorkspace({
     if (!activeClip) return
     onUpdateClip(activeClip.id, {
       audioEffects: { ...fx, ...patch }
+    })
+  }
+
+  const rack: AudioFxRack = normalizeAudioFxRack(activeClip?.audioFx)
+  const patchRack = (patch: Partial<AudioFxRack>) => {
+    if (!activeClip) return
+    onUpdateClip(activeClip.id, {
+      audioFx: {
+        eq: patch.eq ? { ...rack.eq, ...patch.eq } : rack.eq,
+        compressor: patch.compressor ? { ...rack.compressor, ...patch.compressor } : rack.compressor,
+        reverb: patch.reverb ? { ...rack.reverb, ...patch.reverb } : rack.reverb
+      }
     })
   }
 
@@ -626,14 +645,371 @@ export default function AudioWorkspace({
           </div>
         </div>
 
-        {/* Sütun 3: Profesyonel Ses Efekt Zinciri (3-Bant EQ · Compressor · Limiter · Reverb · Denoise) & Noir Atmosferleri */}
+        {/* Sütun 3: Sinema Ses Efekt Rafı (4 Preset + EQ & Filtre · Compressor · Konvolüsyon Reverb) & Noir Atmosferleri */}
         <div className="soft-card flex flex-col gap-3 p-4">
           <div className="flex items-center justify-between border-b border-[color:var(--border-subtle)] pb-2">
-            <span className="panel-title">Ses Efekt Zinciri (EQ · Comp · Limiter · Reverb)</span>
-            <span className="font-mono text-[9px] text-[var(--accent)]">DSP CHAIN</span>
+            <span className="panel-title">Ses Efekt Rafı (Web Audio ↔ FFmpeg)</span>
+            <span className="font-mono text-[9px] text-[var(--accent)]">CONVOLUTION DSP</span>
           </div>
 
-          {/* 3-Band Equalizer */}
+          {/* 4 Sinema Profili (Preset) */}
+          <div className="grid grid-cols-2 gap-1.5">
+            {AUDIO_RACK_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                disabled={!activeClip}
+                onClick={() => patchClip({ audioFx: p.rack })}
+                className="rounded-xl border border-[color:var(--border-subtle)] bg-[var(--bg-panel)] p-2 text-left text-white/80 transition duration-150 hover:border-[var(--accent)] hover:text-white disabled:opacity-35"
+              >
+                <div className="text-[10px] font-semibold">{p.label}</div>
+                <div className="mt-0.5 truncate text-[8.5px] text-white/45">{p.description}</div>
+              </button>
+            ))}
+          </div>
+
+          {/* Kart 1: EQ & Filtre */}
+          <div className="rounded-2xl border border-white/[0.06] bg-black/25 p-3">
+            <div className="mb-2 flex items-center justify-between text-[10px] font-semibold text-white/85">
+              <span>EQ &amp; Filtre (5-Bant)</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!activeClip}
+                  onClick={() => patchRack({ eq: defaultAudioFxRack().eq })}
+                  className="font-mono text-[8.5px] text-[var(--text-muted)] hover:text-white disabled:opacity-30"
+                >
+                  Sıfırla
+                </button>
+                <button
+                  type="button"
+                  disabled={!activeClip}
+                  onClick={() => patchRack({ eq: { ...rack.eq, enabled: !rack.eq.enabled } })}
+                  className={`rounded px-1.5 py-0.5 font-mono text-[8.5px] transition ${
+                    rack.eq.enabled
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'bg-white/10 text-white/55'
+                  }`}
+                >
+                  {rack.eq.enabled ? 'AKTİF' : 'BYPASS'}
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-[9px]">
+              <div>
+                <div className="mb-0.5 flex justify-between text-white/65">
+                  <span>High-Pass</span>
+                  <span className="font-mono text-[var(--accent)]">{Math.round(rack.eq.highPassHz)} Hz</span>
+                </div>
+                <input
+                  type="range"
+                  min={20}
+                  max={500}
+                  step={5}
+                  disabled={!activeClip}
+                  value={rack.eq.highPassHz}
+                  onChange={(e) => patchRack({ eq: { ...rack.eq, enabled: true, highPassHz: Number(e.target.value) } })}
+                  className="w-full accent-[var(--accent)]"
+                />
+              </div>
+              <div>
+                <div className="mb-0.5 flex justify-between text-white/65">
+                  <span>Low-Pass</span>
+                  <span className="font-mono text-[var(--accent)]">{Math.round(rack.eq.lowPassHz)} Hz</span>
+                </div>
+                <input
+                  type="range"
+                  min={800}
+                  max={20000}
+                  step={100}
+                  disabled={!activeClip}
+                  value={rack.eq.lowPassHz}
+                  onChange={(e) => patchRack({ eq: { ...rack.eq, enabled: true, lowPassHz: Number(e.target.value) } })}
+                  className="w-full accent-[var(--accent)]"
+                />
+              </div>
+              <div>
+                <div className="mb-0.5 flex justify-between text-white/65">
+                  <span>Low (100Hz)</span>
+                  <span className="font-mono text-cyan-300">{rack.eq.lowGainDb.toFixed(1)} dB</span>
+                </div>
+                <input
+                  type="range"
+                  min={-12}
+                  max={12}
+                  step={0.5}
+                  disabled={!activeClip}
+                  value={rack.eq.lowGainDb}
+                  onChange={(e) => patchRack({ eq: { ...rack.eq, enabled: true, lowGainDb: Number(e.target.value) } })}
+                  className="w-full accent-cyan-400"
+                />
+              </div>
+              <div>
+                <div className="mb-0.5 flex justify-between text-white/65">
+                  <span>High (8kHz)</span>
+                  <span className="font-mono text-cyan-300">{rack.eq.highGainDb.toFixed(1)} dB</span>
+                </div>
+                <input
+                  type="range"
+                  min={-12}
+                  max={12}
+                  step={0.5}
+                  disabled={!activeClip}
+                  value={rack.eq.highGainDb}
+                  onChange={(e) => patchRack({ eq: { ...rack.eq, enabled: true, highGainDb: Number(e.target.value) } })}
+                  className="w-full accent-cyan-400"
+                />
+              </div>
+              <div>
+                <div className="mb-0.5 flex justify-between text-white/65">
+                  <span>Mid Frekans</span>
+                  <span className="font-mono text-white/80">{Math.round(rack.eq.midFreqHz)} Hz</span>
+                </div>
+                <input
+                  type="range"
+                  min={250}
+                  max={4000}
+                  step={25}
+                  disabled={!activeClip}
+                  value={rack.eq.midFreqHz}
+                  onChange={(e) => patchRack({ eq: { ...rack.eq, enabled: true, midFreqHz: Number(e.target.value) } })}
+                  className="w-full accent-[var(--accent)]"
+                />
+              </div>
+              <div>
+                <div className="mb-0.5 flex justify-between text-white/65">
+                  <span>Mid Kazanç / Q</span>
+                  <span className="font-mono text-cyan-300">
+                    {rack.eq.midGainDb.toFixed(1)} dB · Q{rack.eq.midQ.toFixed(1)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-12}
+                  max={12}
+                  step={0.5}
+                  disabled={!activeClip}
+                  value={rack.eq.midGainDb}
+                  onChange={(e) => patchRack({ eq: { ...rack.eq, enabled: true, midGainDb: Number(e.target.value) } })}
+                  className="w-full accent-cyan-400"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Kart 2: Compressor */}
+          <div className="rounded-2xl border border-white/[0.06] bg-black/25 p-3">
+            <div className="mb-2 flex items-center justify-between text-[10px] font-semibold text-white/85">
+              <span>Compressor</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!activeClip}
+                  onClick={() => patchRack({ compressor: defaultAudioFxRack().compressor })}
+                  className="font-mono text-[8.5px] text-[var(--text-muted)] hover:text-white disabled:opacity-30"
+                >
+                  Sıfırla
+                </button>
+                <button
+                  type="button"
+                  disabled={!activeClip}
+                  onClick={() =>
+                    patchRack({ compressor: { ...rack.compressor, enabled: !rack.compressor.enabled } })
+                  }
+                  className={`rounded px-1.5 py-0.5 font-mono text-[8.5px] transition ${
+                    rack.compressor.enabled
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'bg-white/10 text-white/55'
+                  }`}
+                >
+                  {rack.compressor.enabled ? 'AKTİF' : 'BYPASS'}
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-[9px]">
+              <div>
+                <div className="mb-0.5 flex justify-between text-white/65">
+                  <span>Threshold</span>
+                  <span className="font-mono text-[var(--accent)]">{rack.compressor.thresholdDb} dB</span>
+                </div>
+                <input
+                  type="range"
+                  min={-40}
+                  max={0}
+                  step={1}
+                  disabled={!activeClip}
+                  value={rack.compressor.thresholdDb}
+                  onChange={(e) =>
+                    patchRack({
+                      compressor: { ...rack.compressor, enabled: true, thresholdDb: Number(e.target.value) }
+                    })
+                  }
+                  className="w-full accent-[var(--accent)]"
+                />
+              </div>
+              <div>
+                <div className="mb-0.5 flex justify-between text-white/65">
+                  <span>Ratio</span>
+                  <span className="font-mono text-[var(--accent)]">{rack.compressor.ratio.toFixed(1)}:1</span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={20}
+                  step={0.5}
+                  disabled={!activeClip}
+                  value={rack.compressor.ratio}
+                  onChange={(e) =>
+                    patchRack({
+                      compressor: { ...rack.compressor, enabled: true, ratio: Number(e.target.value) }
+                    })
+                  }
+                  className="w-full accent-[var(--accent)]"
+                />
+              </div>
+              <div>
+                <div className="mb-0.5 flex justify-between text-white/65">
+                  <span>Attack / Release</span>
+                  <span className="font-mono text-white/75">
+                    {Math.round(rack.compressor.attackMs)}ms / {Math.round(rack.compressor.releaseMs)}ms
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={100}
+                  step={1}
+                  disabled={!activeClip}
+                  value={rack.compressor.attackMs}
+                  onChange={(e) =>
+                    patchRack({
+                      compressor: { ...rack.compressor, enabled: true, attackMs: Number(e.target.value) }
+                    })
+                  }
+                  className="w-full accent-[var(--accent)]"
+                />
+              </div>
+              <div>
+                <div className="mb-0.5 flex justify-between text-white/65">
+                  <span>Makeup Gain</span>
+                  <span className="font-mono text-cyan-300">+{rack.compressor.makeupDb.toFixed(1)} dB</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={12}
+                  step={0.5}
+                  disabled={!activeClip}
+                  value={rack.compressor.makeupDb}
+                  onChange={(e) =>
+                    patchRack({
+                      compressor: { ...rack.compressor, enabled: true, makeupDb: Number(e.target.value) }
+                    })
+                  }
+                  className="w-full accent-cyan-400"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Kart 3: Konvolüsyon Reverb */}
+          <div className="rounded-2xl border border-white/[0.06] bg-black/25 p-3">
+            <div className="mb-2 flex items-center justify-between text-[10px] font-semibold text-white/85">
+              <span>Konvolüsyon Reverb</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!activeClip}
+                  onClick={() => patchRack({ reverb: defaultAudioFxRack().reverb })}
+                  className="font-mono text-[8.5px] text-[var(--text-muted)] hover:text-white disabled:opacity-30"
+                >
+                  Sıfırla
+                </button>
+                <button
+                  type="button"
+                  disabled={!activeClip}
+                  onClick={() =>
+                    patchRack({ reverb: { ...rack.reverb, enabled: !rack.reverb.enabled } })
+                  }
+                  className={`rounded px-1.5 py-0.5 font-mono text-[8.5px] transition ${
+                    rack.reverb.enabled
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'bg-white/10 text-white/55'
+                  }`}
+                >
+                  {rack.reverb.enabled ? 'AKTİF' : 'BYPASS'}
+                </button>
+              </div>
+            </div>
+            <div className="mb-2 grid grid-cols-2 gap-1.5 text-[9px]">
+              {(
+                [
+                  ['small_room', 'Küçük Oda'],
+                  ['dark_corridor', 'Karanlık Koridor'],
+                  ['concrete_hall', 'Beton Salon'],
+                  ['cinema_plate', 'Sinema Plate']
+                ] as Array<[AudioIrPreset, string]>
+              ).map(([presetId, label]) => (
+                <button
+                  key={presetId}
+                  type="button"
+                  disabled={!activeClip}
+                  onClick={() => patchRack({ reverb: { ...rack.reverb, enabled: true, irPreset: presetId } })}
+                  className={`rounded-lg border px-2 py-1 text-left transition ${
+                    rack.reverb.irPreset === presetId && rack.reverb.enabled
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-white'
+                      : 'border-white/10 bg-black/30 text-white/65 hover:border-white/25'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-[9px]">
+              <div>
+                <div className="mb-0.5 flex justify-between text-white/65">
+                  <span>Wet Mix</span>
+                  <span className="font-mono text-cyan-300">%{Math.round(rack.reverb.wetMix * 100)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  disabled={!activeClip}
+                  value={Math.round(rack.reverb.wetMix * 100)}
+                  onChange={(e) =>
+                    patchRack({
+                      reverb: { ...rack.reverb, enabled: true, wetMix: Number(e.target.value) / 100 }
+                    })
+                  }
+                  className="w-full accent-cyan-400"
+                />
+              </div>
+              <div>
+                <div className="mb-0.5 flex justify-between text-white/65">
+                  <span>Pre-Delay</span>
+                  <span className="font-mono text-white/75">{Math.round(rack.reverb.preDelayMs)} ms</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={80}
+                  step={1}
+                  disabled={!activeClip}
+                  value={rack.reverb.preDelayMs}
+                  onChange={(e) =>
+                    patchRack({
+                      reverb: { ...rack.reverb, enabled: true, preDelayMs: Number(e.target.value) }
+                    })
+                  }
+                  className="w-full accent-[var(--accent)]"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* 3-Band Equalizer (Eski Uyumluluk) */}
           <div className="rounded-2xl border border-white/[0.06] bg-black/25 p-3">
             <div className="mb-2 flex items-center justify-between text-[10px] font-semibold text-white/85">
               <span>3-Bant Parametrik Equalizer</span>

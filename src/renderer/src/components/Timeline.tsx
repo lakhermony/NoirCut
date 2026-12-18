@@ -1938,6 +1938,9 @@ export default function Timeline({
                                 height={filmstripH}
                                 mode="opacity"
                                 onUpdateClip={onUpdateClip}
+                                onBeginTransaction={onBeginTransaction}
+                                onCommitTransaction={onCommitTransaction}
+                                onAbortTransaction={onAbortTransaction}
                               />
                               {/* Klip Üzeri Efekt Rozetleri (Badges) */}
                               {(c.effects?.length ?? 0) > 0 && (() => {
@@ -2101,6 +2104,9 @@ export default function Timeline({
                                   height={waveformTrayH}
                                   mode="gain"
                                   onUpdateClip={onUpdateClip}
+                                  onBeginTransaction={onBeginTransaction}
+                                  onCommitTransaction={onCommitTransaction}
+                                  onAbortTransaction={onAbortTransaction}
                                 />
                               </div>
                             )}
@@ -2124,6 +2130,9 @@ export default function Timeline({
                                 height={Math.max(14, clipInnerH - 14)}
                                 mode="gain"
                                 onUpdateClip={onUpdateClip}
+                                onBeginTransaction={onBeginTransaction}
+                                onCommitTransaction={onCommitTransaction}
+                                onAbortTransaction={onAbortTransaction}
                               />
                             </div>
                             <div className="pointer-events-none absolute inset-x-0 top-0 flex h-[15px] items-center justify-between gap-1 border-b border-white/[0.06] bg-black/35 px-2">

@@ -1,6 +1,14 @@
 import type React from 'react'
-import { useRef } from 'react'
-import type { GainKeyframe, TimelineClip, TransformKeyframe } from '../../../shared/timeline'
+import { useEffect, useRef, useState } from 'react'
+import type { VolumeKeyframe, VolumeKeyframeEasing } from '../../../shared/audioAutomation'
+import {
+  getClipFadeInSec,
+  getClipFadeOutSec,
+  getClipVolumeKeyframes,
+  type GainKeyframe,
+  type TimelineClip,
+  type TransformKeyframe
+} from '../../../shared/timeline'
 
 interface Props {
   clip: TimelineClip
@@ -8,9 +16,12 @@ interface Props {
   height: number
   mode: 'gain' | 'opacity'
   onUpdateClip: (id: string, patch: Partial<TimelineClip>) => void
+  onBeginTransaction?: (label: string) => void
+  onCommitTransaction?: () => void
+  onAbortTransaction?: () => void
 }
 
-const GAIN_MIN = -48
+const GAIN_MIN = -60
 const GAIN_MAX = 12
 
 function clamp(v: number, min: number, max: number): number {
@@ -37,41 +48,111 @@ function yToValue(y: number, height: number, mode: 'gain' | 'opacity'): number {
   return Math.round(norm * 100)
 }
 
+interface OverlayPoint {
+  id: string
+  time: number
+  value: number
+  easing: VolumeKeyframeEasing
+}
+
+function buildCurvePath(
+  points: OverlayPoint[],
+  defaultVal: number,
+  dur: number,
+  width: number,
+  height: number,
+  mode: 'gain' | 'opacity'
+): string {
+  if (points.length === 0) {
+    const y = valueToY(defaultVal, height, mode)
+    return `M 0 ${y.toFixed(1)} L ${width.toFixed(1)} ${y.toFixed(1)}`
+  }
+  const toX = (t: number) => clamp((t / dur) * width, 0, width)
+  const cmds: string[] = []
+  const firstY = valueToY(points[0].value, height, mode)
+  cmds.push(`M 0 ${firstY.toFixed(1)}`)
+  if (points[0].time > 0.001) {
+    cmds.push(`L ${toX(points[0].time).toFixed(1)} ${firstY.toFixed(1)}`)
+  }
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i]
+    const b = points[i + 1]
+    const x0 = toX(a.time)
+    const y0 = valueToY(a.value, height, mode)
+    const x1 = toX(b.time)
+    const y1 = valueToY(b.value, height, mode)
+    if (a.easing === 'hold') {
+      cmds.push(`L ${x1.toFixed(1)} ${y0.toFixed(1)}`)
+      cmds.push(`L ${x1.toFixed(1)} ${y1.toFixed(1)}`)
+    } else if (a.easing === 'easeInOut' && x1 - x0 > 4) {
+      const steps = Math.min(16, Math.max(4, Math.round((x1 - x0) / 8)))
+      for (let s = 1; s <= steps; s++) {
+        const u = s / steps
+        const factor = 0.5 * (1 - Math.cos(Math.PI * u))
+        const px = x0 + (x1 - x0) * u
+        const py = valueToY(a.value + (b.value - a.value) * factor, height, mode)
+        cmds.push(`L ${px.toFixed(1)} ${py.toFixed(1)}`)
+      }
+    } else {
+      cmds.push(`L ${x1.toFixed(1)} ${y1.toFixed(1)}`)
+    }
+  }
+  const last = points[points.length - 1]
+  if (last.time < dur - 0.001) {
+    cmds.push(`L ${width.toFixed(1)} ${valueToY(last.value, height, mode).toFixed(1)}`)
+  }
+  return cmds.join(' ')
+}
+
 export default function ClipRubberbandOverlay({
   clip,
   width,
   height,
   mode,
-  onUpdateClip
+  onUpdateClip,
+  onBeginTransaction,
+  onCommitTransaction,
+  onAbortTransaction
 }: Props): React.ReactElement | null {
   const svgRef = useRef<SVGSVGElement | null>(null)
-  if (width < 36 || height < 14) return null
+  const [selectedPtId, setSelectedPtId] = useState<string | null>(null)
+  const [dragHud, setDragHud] = useState<{ x: number; y: number; text: string } | null>(null)
+  const [menuPt, setMenuPt] = useState<{ id: string; x: number; y: number } | null>(null)
 
   const dur = Math.max(0.05, clip.duration)
   const color = mode === 'gain' ? '#38BDF8' : '#F59E0B'
 
-  const points: Array<{ id: string; time: number; value: number }> =
+  const points: OverlayPoint[] =
     mode === 'gain'
-      ? [...(clip.gainKeyframes ?? [])]
-          .sort((a, b) => a.time - b.time)
-          .map((p) => ({ id: p.id, time: p.time, value: p.db }))
+      ? [...getClipVolumeKeyframes(clip)]
+          .sort((a, b) => a.timeSec - b.timeSec)
+          .map((p) => ({ id: p.id, time: p.timeSec, value: p.gainDb, easing: p.easing }))
       : [...(clip.keyframes ?? [])]
           .filter((k) => k.param === 'opacity')
           .sort((a, b) => a.time - b.time)
-          .map((p) => ({ id: p.id, time: p.time, value: p.value }))
+          .map((p) => ({ id: p.id, time: p.time, value: p.value, easing: 'linear' as const }))
 
   const defaultVal =
     mode === 'gain' ? clamp(clip.gainDb, GAIN_MIN, GAIN_MAX) : (clip.transform?.opacity ?? 100)
 
-  const commitPoints = (next: Array<{ id: string; time: number; value: number }>) => {
+  const commitPoints = (next: OverlayPoint[]) => {
     const sorted = [...next].sort((a, b) => a.time - b.time)
     if (mode === 'gain') {
-      const kfs: GainKeyframe[] = sorted.map((p) => ({
+      const vkfs: VolumeKeyframe[] = sorted.map((p) => ({
         id: p.id,
-        time: Number(clamp(p.time, 0, dur).toFixed(3)),
-        db: clamp(p.value, GAIN_MIN, GAIN_MAX)
+        timeSec: Number(clamp(p.time, 0, dur).toFixed(3)),
+        gainDb: clamp(p.value, GAIN_MIN, GAIN_MAX),
+        easing: p.easing
       }))
-      onUpdateClip(clip.id, { gainKeyframes: kfs.length > 0 ? kfs : undefined })
+      const gkfs: GainKeyframe[] = vkfs.map((k) => ({
+        id: k.id,
+        time: k.timeSec,
+        db: k.gainDb
+      }))
+      onUpdateClip(clip.id, {
+        volumeKeyframes: vkfs.length > 0 ? vkfs : undefined,
+        gainKeyframes: gkfs.length > 0 ? gkfs : undefined
+      })
     } else {
       const opacityKfs: TransformKeyframe[] = sorted.map((p) => ({
         id: p.id,
@@ -87,24 +168,30 @@ export default function ClipRubberbandOverlay({
     }
   }
 
-  // Polyline koordinatlarını oluştur
-  const polyCoords: Array<[number, number]> = []
-  if (points.length === 0) {
-    const y = valueToY(defaultVal, height, mode)
-    polyCoords.push([0, y], [width, y])
-  } else {
-    const firstY = valueToY(points[0].value, height, mode)
-    if (points[0].time > 0.001) polyCoords.push([0, firstY])
-    for (const p of points) {
-      polyCoords.push([clamp((p.time / dur) * width, 0, width), valueToY(p.value, height, mode)])
+  useEffect(() => {
+    if (!selectedPtId) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return
+      const el = e.target as HTMLElement | null
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return
+      e.preventDefault()
+      e.stopPropagation()
+      commitPoints(points.filter((p) => p.id !== selectedPtId))
+      setSelectedPtId(null)
     }
-    const last = points[points.length - 1]
-    if (last.time < dur - 0.001) {
-      polyCoords.push([width, valueToY(last.value, height, mode)])
-    }
-  }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  })
 
-  const polyStr = polyCoords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
+  if (width < 36 || height < 14) return null
+
+  const pathD = buildCurvePath(points, defaultVal, dur, width, height, mode)
+  const zeroDbY = valueToY(0, height, 'gain')
+
+  const fadeInSec = mode === 'gain' ? Math.min(dur, getClipFadeInSec(clip)) : 0
+  const fadeOutSec = mode === 'gain' ? Math.min(dur, getClipFadeOutSec(clip)) : 0
+  const fadeInPx = clamp((fadeInSec / dur) * width, 0, width)
+  const fadeOutPx = clamp((fadeOutSec / dur) * width, 0, width)
 
   const addPointAtClient = (clientX: number, clientY: number) => {
     const rect = svgRef.current?.getBoundingClientRect()
@@ -113,16 +200,18 @@ export default function ClipRubberbandOverlay({
     const relY = clamp(clientY - rect.top, 0, height)
     const time = Number(((relX / Math.max(1, width)) * dur).toFixed(3))
     const value = yToValue(relY, height, mode)
-    const newPt = {
+    const newPt: OverlayPoint = {
       id: `rb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       time,
-      value
+      value,
+      easing: 'linear'
     }
     commitPoints([...points, newPt])
+    setSelectedPtId(newPt.id)
   }
 
-  const handleLinePointerDown = (e: React.PointerEvent<SVGPolylineElement>) => {
-    if (e.shiftKey || e.detail >= 2) {
+  const handleLinePointerDown = (e: React.PointerEvent<SVGPathElement>) => {
+    if (e.altKey || e.shiftKey || e.detail >= 2) {
       e.stopPropagation()
       e.preventDefault()
       addPointAtClient(e.clientX, e.clientY)
@@ -132,92 +221,296 @@ export default function ClipRubberbandOverlay({
   const handleDotPointerDown = (e: React.PointerEvent<SVGCircleElement>, ptId: string) => {
     e.stopPropagation()
     e.preventDefault()
-    if (e.altKey || e.button === 2) {
+    setSelectedPtId(ptId)
+    setMenuPt(null)
+
+    if (e.button === 2) {
+      const rect = svgRef.current?.getBoundingClientRect()
+      if (rect) {
+        setMenuPt({
+          id: ptId,
+          x: clamp(e.clientX - rect.left, 8, Math.max(8, width - 96)),
+          y: clamp(e.clientY - rect.top, 4, Math.max(4, height - 24))
+        })
+      }
+      return
+    }
+    if (e.altKey) {
       commitPoints(points.filter((p) => p.id !== ptId))
+      setSelectedPtId(null)
       return
     }
 
     const rect = svgRef.current?.getBoundingClientRect()
     if (!rect) return
+    onBeginTransaction?.(mode === 'gain' ? 'Ses Keyframe Düzenleme' : 'Opaklık Keyframe Düzenleme')
 
     const onMove = (ev: PointerEvent) => {
       const relX = clamp(ev.clientX - rect.left, 0, width)
       const relY = clamp(ev.clientY - rect.top, 0, height)
       const nextTime = Number(((relX / Math.max(1, width)) * dur).toFixed(3))
       const nextVal = yToValue(relY, height, mode)
+      setDragHud({
+        x: relX,
+        y: relY,
+        text: mode === 'gain' ? `${nextVal > 0 ? '+' : ''}${nextVal.toFixed(1)} dB` : `%${nextVal}`
+      })
       commitPoints(
         points.map((p) => (p.id === ptId ? { ...p, time: nextTime, value: nextVal } : p))
       )
     }
 
-    const onUp = () => {
+    const cleanup = () => {
+      setDragHud(null)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('blur', onAbort)
+    }
+
+    const onAbort = () => {
+      onAbortTransaction?.()
+      cleanup()
+    }
+
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        onAbort()
+      }
+    }
+
+    const onUp = () => {
+      onCommitTransaction?.()
+      cleanup()
     }
 
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('blur', onAbort)
+  }
+
+  const handleFadePointerDown = (e: React.PointerEvent<SVGPolygonElement>, side: 'in' | 'out') => {
+    if (mode !== 'gain' || e.button !== 0) return
+    e.stopPropagation()
+    e.preventDefault()
+    const rect = svgRef.current?.getBoundingClientRect()
+    if (!rect) return
+    onBeginTransaction?.(side === 'in' ? 'Fade In Süresi' : 'Fade Out Süresi')
+
+    const onMove = (ev: PointerEvent) => {
+      const relX = clamp(ev.clientX - rect.left, 0, width)
+      if (side === 'in') {
+        const nextFade = Number(clamp((relX / Math.max(1, width)) * dur, 0, dur).toFixed(2))
+        setDragHud({ x: relX, y: 12, text: `Fade In ${nextFade.toFixed(2)}s` })
+        onUpdateClip(clip.id, { fadeIn: nextFade, fadeInSec: nextFade })
+      } else {
+        const nextFade = Number(clamp(((width - relX) / Math.max(1, width)) * dur, 0, dur).toFixed(2))
+        setDragHud({ x: relX, y: 12, text: `Fade Out ${nextFade.toFixed(2)}s` })
+        onUpdateClip(clip.id, { fadeOut: nextFade, fadeOutSec: nextFade })
+      }
+    }
+
+    const cleanup = () => {
+      setDragHud(null)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('blur', onAbort)
+    }
+
+    const onAbort = () => {
+      onAbortTransaction?.()
+      cleanup()
+    }
+
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        onAbort()
+      }
+    }
+
+    const onUp = () => {
+      onCommitTransaction?.()
+      cleanup()
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('blur', onAbort)
   }
 
   return (
-    <svg
-      ref={svgRef}
-      width={width}
-      height={height}
-      className="pointer-events-none absolute inset-0 z-10 overflow-visible"
-    >
-      <polyline
-        fill="none"
-        stroke={color}
-        strokeOpacity={points.length > 0 ? 0.92 : 0.45}
-        strokeWidth={1.5}
-        strokeDasharray={points.length > 0 ? undefined : '3 3'}
-        points={polyStr}
-      />
-      {/* Çizgi üzerinde Shift+Tık veya Çift Tık için şeffaf yakalama alanı */}
-      <polyline
-        fill="none"
-        stroke="transparent"
-        strokeWidth={10}
-        points={polyStr}
-        className="pointer-events-auto cursor-crosshair"
-        onPointerDown={handleLinePointerDown}
+    <div className="pointer-events-none absolute inset-0 z-10 overflow-visible">
+      <svg
+        ref={svgRef}
+        width={width}
+        height={height}
+        className="pointer-events-none absolute inset-0 overflow-visible"
       >
-        <title>
-          {mode === 'gain'
-            ? 'Ses Eğrisi: Nokta eklemek için Shift+Tık veya Çift Tık'
-            : 'Opaklık Eğrisi: Nokta eklemek için Shift+Tık veya Çift Tık'}
-        </title>
-      </polyline>
+        {/* 0 dB Referans Çizgisi */}
+        {mode === 'gain' && (
+          <line
+            x1={0}
+            y1={zeroDbY}
+            x2={width}
+            y2={zeroDbY}
+            stroke="rgba(255,255,255,0.16)"
+            strokeWidth={1}
+            strokeDasharray="2 4"
+          />
+        )}
 
-      {points.map((p) => {
-        const cx = clamp((p.time / dur) * width, 3, width - 3)
-        const cy = valueToY(p.value, height, mode)
-        return (
-          <circle
-            key={p.id}
-            cx={cx}
-            cy={cy}
-            r={4}
-            fill="#0b1018"
-            stroke={color}
-            strokeWidth={1.75}
-            className="pointer-events-auto cursor-grab active:cursor-grabbing"
-            onPointerDown={(e) => handleDotPointerDown(e, p.id)}
-            onContextMenu={(e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              commitPoints(points.filter((pt) => pt.id !== p.id))
+        {/* Fade In / Fade Out yarı saydam gölge alanları */}
+        {mode === 'gain' && fadeInPx > 2 && (
+          <polygon
+            points={`0,0 ${fadeInPx.toFixed(1)},0 0,${height}`}
+            fill="rgba(56, 189, 248, 0.18)"
+          />
+        )}
+        {mode === 'gain' && fadeOutPx > 2 && (
+          <polygon
+            points={`${(width - fadeOutPx).toFixed(1)},0 ${width},0 ${width},${height}`}
+            fill="rgba(56, 189, 248, 0.18)"
+          />
+        )}
+
+        {/* Ana Eğri */}
+        <path
+          fill="none"
+          stroke={color}
+          strokeOpacity={points.length > 0 ? 0.92 : 0.48}
+          strokeWidth={1.6}
+          strokeDasharray={points.length > 0 ? undefined : '3 3'}
+          d={pathD}
+        />
+
+        {/* Etkileşimli Şeffaf Çizgi (Alt+Tık / Çift Tık ile Keyframe Ekleme) */}
+        <path
+          fill="none"
+          stroke="transparent"
+          strokeWidth={10}
+          d={pathD}
+          className="pointer-events-auto cursor-crosshair"
+          onPointerDown={handleLinePointerDown}
+          onDoubleClick={(e) => {
+            e.stopPropagation()
+            e.preventDefault()
+            addPointAtClient(e.clientX, e.clientY)
+          }}
+        >
+          <title>
+            {mode === 'gain'
+              ? 'Ses Eğrisi: Alt+Tık veya Çift Tıkla keyframe ekle · Sağ tıkla eğri/sil'
+              : 'Opaklık Eğrisi: Alt+Tık veya Çift Tıkla nokta ekle'}
+          </title>
+        </path>
+
+        {/* Köşe Fade Tutamaçları */}
+        {mode === 'gain' && (
+          <>
+            <polygon
+              data-testid="fade-in-handle"
+              points={`${Math.max(0, fadeInPx - 5)},0 ${fadeInPx + 6},0 ${fadeInPx},9`}
+              fill="#38BDF8"
+              fillOpacity={0.85}
+              className="pointer-events-auto cursor-ew-resize"
+              onPointerDown={(e) => handleFadePointerDown(e, 'in')}
+            >
+              <title>Fade In tutamacı ({fadeInSec.toFixed(2)}s)</title>
+            </polygon>
+            <polygon
+              data-testid="fade-out-handle"
+              points={`${width - fadeOutPx - 6},0 ${Math.min(width, width - fadeOutPx + 5)},0 ${width - fadeOutPx},9`}
+              fill="#38BDF8"
+              fillOpacity={0.85}
+              className="pointer-events-auto cursor-ew-resize"
+              onPointerDown={(e) => handleFadePointerDown(e, 'out')}
+            >
+              <title>Fade Out tutamacı ({fadeOutSec.toFixed(2)}s)</title>
+            </polygon>
+          </>
+        )}
+
+        {/* Keyframe Noktaları */}
+        {points.map((pt) => {
+          const cx = clamp((pt.time / dur) * width, 0, width)
+          const cy = valueToY(pt.value, height, mode)
+          const isSel = selectedPtId === pt.id
+          return (
+            <circle
+              key={pt.id}
+              cx={cx}
+              cy={cy}
+              r={isSel ? 5 : 4}
+              fill={isSel ? '#C8F135' : color}
+              stroke="#0D1014"
+              strokeWidth={1.5}
+              className="pointer-events-auto cursor-grab active:cursor-grabbing"
+              onContextMenu={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+              }}
+              onPointerDown={(e) => handleDotPointerDown(e, pt.id)}
+            >
+              <title>
+                {mode === 'gain'
+                  ? `${pt.value > 0 ? '+' : ''}${pt.value.toFixed(1)} dB @ ${pt.time.toFixed(2)}s (${pt.easing})`
+                  : `%${pt.value} @ ${pt.time.toFixed(2)}s`}
+              </title>
+            </circle>
+          )
+        })}
+      </svg>
+
+      {/* Sürükleme sırasında imleç yanında canlı dB / Fade etiketi */}
+      {dragHud && (
+        <div
+          className="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-full whitespace-nowrap rounded bg-[#101216]/95 px-1.5 py-0.5 font-mono text-[9px] text-[var(--accent)] ring-1 ring-[var(--accent)]/45"
+          style={{ left: `${dragHud.x}px`, top: `${Math.max(14, dragHud.y - 6)}px` }}
+        >
+          {dragHud.text}
+        </div>
+      )}
+
+      {/* Sağ Tık Keyframe Eğri / Silme Menüsü */}
+      {menuPt && (
+        <div
+          className="pointer-events-auto absolute z-40 flex items-center gap-1 rounded-lg border border-white/15 bg-[#12141A]/95 p-1 font-mono text-[9px] text-white shadow-xl"
+          style={{ left: `${menuPt.x}px`, top: `${menuPt.y}px` }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {(['linear', 'easeInOut', 'hold'] as VolumeKeyframeEasing[]).map((ez) => (
+            <button
+              key={ez}
+              type="button"
+              onClick={() => {
+                commitPoints(points.map((p) => (p.id === menuPt.id ? { ...p, easing: ez } : p)))
+                setMenuPt(null)
+              }}
+              className="rounded px-1.5 py-0.5 hover:bg-white/10"
+            >
+              {ez === 'linear' ? 'Linear' : ez === 'easeInOut' ? 'Ease' : 'Hold'}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              commitPoints(points.filter((p) => p.id !== menuPt.id))
+              setMenuPt(null)
+              setSelectedPtId(null)
             }}
+            className="rounded px-1.5 py-0.5 text-rose-400 hover:bg-rose-500/15"
           >
-            <title>
-              {mode === 'gain'
-                ? `${p.time.toFixed(2)}s · ${p.value > 0 ? '+' : ''}${p.value} dB (Sürükle / Sağ tık: Sil)`
-                : `${p.time.toFixed(2)}s · %${p.value} Opaklık (Sürükle / Sağ tık: Sil)`}
-            </title>
-          </circle>
-        )
-      })}
-    </svg>
+            Sil
+          </button>
+        </div>
+      )}
+    </div>
   )
 }

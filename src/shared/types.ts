@@ -388,4 +388,5 @@ export interface NoirCutApi {
   projectSetDirty?: (dirty: boolean) => void
   onAppRequestSaveBeforeQuit?: (cb: () => void) => () => void
   projectConfirmQuitSaved?: () => void
+  audioReadIrWav?: (preset: string) => Promise<ArrayBuffer | null>
 }

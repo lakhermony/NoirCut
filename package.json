@@ -75,6 +75,13 @@
       ],
       "extraResources": [
         {
+          "from": "resources/audio/ir",
+          "to": "audio/ir",
+          "filter": [
+            "**/*"
+          ]
+        },
+        {
           "from": "resources/icon.png",
           "to": "icon.png"
         },
@@ -111,6 +118,13 @@
         {
           "from": "resources/bin/win",
           "to": "bin/win",
+          "filter": [
+            "**/*"
+          ]
+        },
+        {
+          "from": "resources/audio/ir",
+          "to": "audio/ir",
           "filter": [
             "**/*"
           ]

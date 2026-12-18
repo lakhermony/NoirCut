@@ -102,7 +102,8 @@ const api: NoirCutApi = {
     ipcRenderer.on('app:request-save-before-quit', handler)
     return () => ipcRenderer.removeListener('app:request-save-before-quit', handler)
   },
-  projectConfirmQuitSaved: () => ipcRenderer.send('project:confirm-quit-saved')
+  projectConfirmQuitSaved: () => ipcRenderer.send('project:confirm-quit-saved'),
+  audioReadIrWav: (preset) => ipcRenderer.invoke('audio:read-ir', preset)
 }
 
 contextBridge.exposeInMainWorld('noircut', api)

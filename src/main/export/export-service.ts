@@ -50,6 +50,13 @@ import { isAnalogFilmActive } from '../../shared/analog-film'
 import { hexToRgb01, resolveNoirOpticsPlan } from '../../shared/noirfilm'
 import { synthesizeCreditFoleyWav } from '../../shared/foley-wav'
 import {
+  buildAudioCompressorFilter,
+  buildAudioEqFilters,
+  buildConvolutionReverbGraph,
+  buildVolumeKeyframeExpr
+} from './compileAudioFilterGraph'
+import { normalizeAudioFxRack, type AudioIrPreset } from '../../shared/audioAutomation'
+import {
   EXPORT_RESOLUTION_DIM,
   MIN_DB,
   TimelineClip,
@@ -58,6 +65,9 @@ import {
   defaultExportSettings,
   effectiveAverageSpeedFactor,
   flattenNestedClips,
+  getClipFadeInSec,
+  getClipFadeOutSec,
+  getClipVolumeKeyframes,
   getOrderedVideoLanesAsc,
   getParamKeyframes,
   isAudioLane,
@@ -913,32 +923,40 @@ export async function exportTimeline(
       chain.push(`pan=stereo|c0=${lGain.toFixed(3)}*c0|c1=${rGain.toFixed(3)}*c1`)
     }
 
-    // Ses Efekt Ön Ayarı (Denoise / Bass Boost) + Profesyonel Audio Effects Chain
+    // Ses Efekt Ön Ayarı (Denoise / Bass Boost) + Profesyonel Audio Effects Chain + Yeni AudioFxRack
     if (c.audioPreset === 'denoise' || c.audioEffects?.noiseReduction) {
       chain.push('highpass=f=85', 'lowpass=f=11500')
     } else if (c.audioPreset === 'bass-boost') {
       chain.push('bass=g=7:f=100:w=0.6')
     }
+    const rack = c.audioFx ? normalizeAudioFxRack(c.audioFx) : null
+    if (rack) {
+      chain.push(...buildAudioEqFilters(rack))
+      const comp = buildAudioCompressorFilter(rack)
+      if (comp) chain.push(comp)
+    }
     if (c.audioEffects) {
       const fx = c.audioEffects
-      if (Math.abs(fx.eqLowDb) > 0.1) {
-        chain.push(`equalizer=f=100:t=h:w=120:g=${fx.eqLowDb.toFixed(1)}`)
-      }
-      if (Math.abs(fx.eqMidDb) > 0.1) {
-        chain.push(`equalizer=f=1000:t=q:w=1.2:g=${fx.eqMidDb.toFixed(1)}`)
-      }
-      if (Math.abs(fx.eqHighDb) > 0.1) {
-        chain.push(`equalizer=f=8000:t=h:w=2500:g=${fx.eqHighDb.toFixed(1)}`)
-      }
-      if (fx.compressorEnabled) {
-        const threshLin = Math.max(0.01, Math.min(1, Math.pow(10, fx.compressorThresholdDb / 20)))
-        const ratio = Math.max(1, Math.min(20, fx.compressorRatio))
-        chain.push(`acompressor=threshold=${threshLin.toFixed(4)}:ratio=${ratio.toFixed(1)}:attack=15:release=180`)
-      }
-      if (fx.reverbMix > 1) {
-        const outG = Math.max(0.3, 1 - (fx.reverbMix / 100) * 0.35).toFixed(2)
-        const dec = Math.max(0.05, Math.min(0.85, (fx.reverbMix / 100) * 0.65)).toFixed(2)
-        chain.push(`aecho=0.8:${outG}:60|110:${dec}|${(Number(dec) * 0.7).toFixed(2)}`)
+      if (!rack) {
+        if (Math.abs(fx.eqLowDb) > 0.1) {
+          chain.push(`equalizer=f=100:t=h:w=120:g=${fx.eqLowDb.toFixed(1)}`)
+        }
+        if (Math.abs(fx.eqMidDb) > 0.1) {
+          chain.push(`equalizer=f=1000:t=q:w=1.2:g=${fx.eqMidDb.toFixed(1)}`)
+        }
+        if (Math.abs(fx.eqHighDb) > 0.1) {
+          chain.push(`equalizer=f=8000:t=h:w=2500:g=${fx.eqHighDb.toFixed(1)}`)
+        }
+        if (fx.compressorEnabled) {
+          const threshLin = Math.max(0.01, Math.min(1, Math.pow(10, fx.compressorThresholdDb / 20)))
+          const ratio = Math.max(1, Math.min(20, fx.compressorRatio))
+          chain.push(`acompressor=threshold=${threshLin.toFixed(4)}:ratio=${ratio.toFixed(1)}:attack=15:release=180`)
+        }
+        if (fx.reverbMix > 1) {
+          const outG = Math.max(0.3, 1 - (fx.reverbMix / 100) * 0.35).toFixed(2)
+          const dec = Math.max(0.05, Math.min(0.85, (fx.reverbMix / 100) * 0.65)).toFixed(2)
+          chain.push(`aecho=0.8:${outG}:60|110:${dec}|${(Number(dec) * 0.7).toFixed(2)}`)
+        }
       }
       if (fx.limiterEnabled) {
         const limLin = Math.max(0.1, Math.min(1, Math.pow(10, fx.limiterCeilingDb / 20)))
@@ -946,12 +964,14 @@ export async function exportTimeline(
       }
     }
 
-    if (c.fadeIn > 0.005) {
-      const fi = Math.min(c.fadeIn, c.duration)
+    const fadeInDur = getClipFadeInSec(c)
+    const fadeOutDur = getClipFadeOutSec(c)
+    if (fadeInDur > 0.005) {
+      const fi = Math.min(fadeInDur, c.duration)
       chain.push(`afade=t=in:st=0:d=${fi.toFixed(4)}:curve=tri`)
     }
-    if (c.fadeOut > 0.005) {
-      const fo = Math.min(c.fadeOut, c.duration)
+    if (fadeOutDur > 0.005) {
+      const fo = Math.min(fadeOutDur, c.duration)
       const st = Math.max(0, c.duration - fo)
       chain.push(`afade=t=out:st=${st.toFixed(4)}:d=${fo.toFixed(4)}:curve=tri`)
     }
@@ -970,7 +990,36 @@ export async function exportTimeline(
     }
 
     const lbl = `aud${idx}`
-    filterParts.push(`[${inIdx}:a]${chain.join(',')}[${lbl}]`)
+    let irIdx: number | undefined
+    if (rack && rack.reverb.enabled && rack.reverb.wetMix > 0.005) {
+      const preset = rack.reverb.irPreset as AudioIrPreset
+      const irFile = `${preset}.wav`
+      const irCandidates = [
+        join(process.resourcesPath ?? '', 'audio', 'ir', irFile),
+        join(app.getAppPath(), 'resources', 'audio', 'ir', irFile),
+        join(process.cwd(), 'resources', 'audio', 'ir', irFile)
+      ]
+      const irPath = irCandidates.find((p) => p && existsSync(p))
+      if (irPath) {
+        irIdx = nextInputIdx++
+        inputArgs.push('-i', irPath)
+      }
+    }
+    if (rack && irIdx !== undefined) {
+      const preRevLbl = `[aud_pre_${idx}]`
+      filterParts.push(`[${inIdx}:a]${chain.join(',')}${preRevLbl}`)
+      filterParts.push(
+        ...buildConvolutionReverbGraph({
+          inLabel: preRevLbl,
+          irInputIdx: irIdx,
+          fx: rack,
+          outLabel: `[${lbl}]`,
+          uid: `exp_${idx}`
+        })
+      )
+    } else {
+      filterParts.push(`[${inIdx}:a]${chain.join(',')}[${lbl}]`)
+    }
     aLabels.push(`[${lbl}]`)
   })
 
@@ -1028,6 +1077,9 @@ export async function exportTimeline(
       ...audioPreFilterParts,
       `${audioMixExpr},loudnorm=I=${tgt.i}:TP=${tgt.tp.toFixed(1)}:LRA=${tgt.lra}:print_format=json[aout_m]`
     ]
+    if (!tempLutDir) tempLutDir = mkdtempSync(join(tmpdir(), 'noircut-lut-'))
+    const measureScriptPath = join(tempLutDir, 'filtergraph-measure.txt')
+    writeFileSync(measureScriptPath, measureParts.join(';'), 'utf8')
     const measured = await new Promise<ReturnType<typeof parseLoudnormJson>>((res) => {
       const mProc = spawn(
         baseBin,
@@ -1035,8 +1087,8 @@ export async function exportTimeline(
           '-y',
           '-hide_banner',
           ...inputArgs,
-          '-filter_complex',
-          measureParts.join(';'),
+          '-filter_complex_script',
+          measureScriptPath,
           '-map',
           '[aout_m]',
           '-vn',
@@ -1106,13 +1158,17 @@ export async function exportTimeline(
       vCodecArgs = cfg.videoCodecArgs
     }
 
+    if (!tempLutDir) tempLutDir = mkdtempSync(join(tmpdir(), 'noircut-lut-'))
+    const mainScriptPath = join(tempLutDir, `filtergraph-${enc}.txt`)
+    writeFileSync(mainScriptPath, parts.join(';'), 'utf8')
+
     return {
       bin,
       args: [
         ...preArgs,
         ...inputArgs,
-        '-filter_complex',
-        parts.join(';'),
+        '-filter_complex_script',
+        mainScriptPath,
         '-map',
         vMap,
         '-map',
@@ -1240,23 +1296,10 @@ export async function exportTimeline(
 }
 
 function buildGainFilter(c: TimelineClip): string {
-  const kfs = c.gainKeyframes
-  if (!kfs || kfs.length === 0) {
+  const vkfs = getClipVolumeKeyframes(c)
+  if (vkfs.length === 0) {
     return `volume=${dbToGain(c.gainDb).toFixed(6)}`
   }
-  const sorted = [...kfs].sort((a, b) => a.time - b.time)
-  let expr = dbToGain(sorted[sorted.length - 1].db).toFixed(5)
-  for (let i = sorted.length - 2; i >= 0; i--) {
-    const a = sorted[i]
-    const b = sorted[i + 1]
-    const gA = dbToGain(a.db)
-    const gB = dbToGain(b.db)
-    const span = Math.max(0.001, b.time - a.time)
-    const seg = `${gA.toFixed(5)}+(${(gB - gA).toFixed(5)})*((t-${a.time.toFixed(3)})/${span.toFixed(3)})`
-    expr = `if(lt(t,${b.time.toFixed(3)}),${seg},${expr})`
-  }
-  if (sorted[0].time > 0.001) {
-    expr = `if(lt(t,${sorted[0].time.toFixed(3)}),${dbToGain(sorted[0].db).toFixed(5)},${expr})`
-  }
+  const expr = buildVolumeKeyframeExpr(vkfs, c.gainDb, 't')
   return `volume='${expr}':eval=frame`
 }
