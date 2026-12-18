@@ -36,7 +36,7 @@ Trademark Attribution:
   FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
 
 --------------------------------------------------------------------------------
-2. PRODUCTION NPM DEPENDENCIES (38 PACKAGES)
+2. PRODUCTION NPM DEPENDENCIES (39 PACKAGES)
 --------------------------------------------------------------------------------
 
 - @derhuerst/http-basic@8.2.4 [MIT] — https://github.com/derhuerst/http-basic
@@ -57,6 +57,7 @@ Trademark Attribution:
 - http-response-object@3.0.2 [MIT] — https://github.com/ForbesLindesay/http-response-object
 - http-response-object/node_modules/@types/node@10.17.60 [MIT] — https://github.com/DefinitelyTyped/DefinitelyTyped
 - https-proxy-agent@5.0.1 [MIT] — git://github.com/TooTallNate/node-https-proxy-agent
+- immer@11.2.15 [MIT] — https://github.com/immerjs/immer
 - inherits@2.0.4 [ISC] — git://github.com/isaacs/inherits
 - js-yaml@4.3.2 [MIT] — nodeca/js-yaml
 - jsonfile@6.2.1 [MIT] — git@github.com:jprichardson/node-jsonfile
