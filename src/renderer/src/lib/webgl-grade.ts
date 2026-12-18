@@ -423,10 +423,9 @@ void main() {
     vec3 hal;
     vec3 mst;
     gatherGlow(sampleUv, rad, hal, mst);
-    vec3 halTint = vec3(1.0, 0.30, 0.05) * dot(hal, vec3(0.2126, 0.7152, 0.0722)) * 2.2;
+    vec3 halTint = vec3(1.0, 0.30, 0.05) * dot(hal, vec3(0.2126, 0.7152, 0.0722)) * 2.0;
     c = 1.0 - (1.0 - c) * (1.0 - clamp(halTint * u_halation, 0.0, 1.0));
-    c = 1.0 - (1.0 - c) * (1.0 - clamp(mst * u_mist * 0.75, 0.0, 1.0));
-    c = mix(c, c * 0.92 + 0.04, u_mist * 0.5);
+    c = 1.0 - (1.0 - c) * (1.0 - clamp(mst * u_mist * 0.55, 0.0, 1.0));
   }
 
   if (u_nfIntensity > 0.001) {
@@ -626,6 +625,11 @@ void main() {
     c += grainVec * amp * toneWeight;
   }
 
+  // Sadece son 8-bit sunum çıkışında karanlık alanlardaki şeritlenmeyi kıran üçgensel mikro dither (±0.5/255)
+  float d0 = hash12(gl_FragCoord.xy + vec2(fract(u_time) * 17.0, fract(u_time) * 31.0));
+  float d1 = hash12(gl_FragCoord.xy * 1.37 - vec2(fract(u_time) * 11.0, fract(u_time) * 23.0));
+  c += (d0 + d1 - 1.0) * (0.5 / 255.0);
+
   outColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`
 
@@ -690,6 +694,11 @@ void main() {
     float toneWeight = max(0.08, 1.0 - 0.92 * luma * luma);
     c = clamp(c + vec3(n * u_grainAmp * toneWeight), 0.0, 1.0);
   }
+
+  // Sadece son 8-bit sunum çıkışında üçgensel mikro dither (±0.5/255)
+  float pd0 = hash12(gl_FragCoord.xy + vec2(fract(u_time) * 19.0, fract(u_time) * 29.0));
+  float pd1 = hash12(gl_FragCoord.xy * 1.41 - vec2(fract(u_time) * 13.0, fract(u_time) * 37.0));
+  c = clamp(c + vec3((pd0 + pd1 - 1.0) * (0.5 / 255.0)), 0.0, 1.0);
 
   outColor = vec4(c, 1.0);
 }`
@@ -1206,6 +1215,8 @@ export class WebGLColorEngine {
   private texH = 0
   private lastSourceEl: HTMLVideoElement | HTMLImageElement | null = null
   private lastUploadedVideoTime = -1
+  public readonly supportsFloatFbo: boolean
+  private usingFloatFbo = false
 
   private loc: Record<string, WebGLUniformLocation | null>
   private fxLoc: Record<string, WebGLUniformLocation | null>
@@ -1220,6 +1231,8 @@ export class WebGLColorEngine {
     })
     if (!gl) throw new Error('WebGL2 desteklenmiyor')
     this.gl = gl
+    this.supportsFloatFbo = Boolean(gl.getExtension('EXT_color_buffer_float'))
+    gl.getExtension('OES_texture_float_linear')
 
     const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC)
     const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC)
@@ -1417,6 +1430,10 @@ export class WebGLColorEngine {
     }
   }
 
+  public isUsingFloatFbo(): boolean {
+    return this.usingFloatFbo
+  }
+
   private createFboPair(w: number, h: number): { fbo: WebGLFramebuffer; tex: WebGLTexture } {
     const gl = this.gl
     const tex = gl.createTexture()!
@@ -1425,10 +1442,28 @@ export class WebGLColorEngine {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+
     const fbo = gl.createFramebuffer()!
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+    let floatOk = false
+    if (this.supportsFloatFbo) {
+      while (gl.getError() !== gl.NO_ERROR) {
+        // temizle
+      }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+      floatOk =
+        gl.getError() === gl.NO_ERROR &&
+        gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE
+    }
+
+    if (!floatOk) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+    }
+
+    this.usingFloatFbo = floatOk
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     return { fbo, tex }
   }
@@ -1634,7 +1669,9 @@ export class WebGLColorEngine {
     qualityScale: PlaybackQuality = 1,
     forceUpload = false,
     effects: ResolvedEffectStep[] = [],
-    clipLocalTime = 0
+    clipLocalTime = 0,
+    displayWidthPx?: number,
+    displayHeightPx?: number
   ): boolean {
     const isVideo = 'videoWidth' in source
     const srcW = isVideo ? source.videoWidth : source.naturalWidth
@@ -1644,8 +1681,14 @@ export class WebGLColorEngine {
     if (!canUpload && !this.hasUploadedFrame) return false
     const gl = this.gl
     const canvas = gl.canvas as HTMLCanvasElement
-    const targetW = Math.max(16, Math.round(srcW * qualityScale))
-    const targetH = Math.max(16, Math.round(srcH * qualityScale))
+    const maxTex = (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) || 4096
+    const dpr = typeof window !== 'undefined' ? Math.max(1, window.devicePixelRatio || 1) : 1
+    let targetW = Math.max(16, Math.round(srcW * qualityScale))
+    let targetH = Math.max(16, Math.round(srcH * qualityScale))
+    if (qualityScale >= 1 && displayWidthPx && displayHeightPx && displayWidthPx > 0 && displayHeightPx > 0) {
+      targetW = Math.min(maxTex, Math.max(srcW, Math.round(displayWidthPx * dpr)))
+      targetH = Math.min(maxTex, Math.max(srcH, Math.round(displayHeightPx * dpr)))
+    }
     if (canUpload && (canvas.width !== targetW || canvas.height !== targetH)) {
       canvas.width = targetW
       canvas.height = targetH
@@ -1656,6 +1699,7 @@ export class WebGLColorEngine {
 
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, this.videoTex)
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
     if (canUpload) {
       const sourceChanged = this.lastSourceEl !== source
       const curVideoTime = isVideo ? source.currentTime : 0

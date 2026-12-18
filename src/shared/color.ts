@@ -932,16 +932,16 @@ export const COLOR_GRADE_PRESETS: GradePreset[] = [
     swatches: ['#2b1a10', '#8c3d19', '#d97724'],
     patch: {
       lutId: '70s-occult-warmth',
-      lutIntensity: 90,
-      temperature: 14,
-      tint: 4,
-      contrast: 8,
-      shadows: 10,
-      highlights: -10,
-      halation: 20,
-      mist: 14,
-      filmGrain: 20,
-      vignette: 18
+      lutIntensity: 78,
+      temperature: 12,
+      tint: 3,
+      contrast: 6,
+      shadows: 6,
+      highlights: -8,
+      halation: 14,
+      mist: 6,
+      filmGrain: 10,
+      vignette: 14
     }
   },
   {
@@ -972,14 +972,14 @@ export const COLOR_GRADE_PRESETS: GradePreset[] = [
     swatches: ['#090a0d', '#3e434a', '#9aa0a6'],
     patch: {
       lutId: 'dread-desat',
-      lutIntensity: 92,
-      contrast: 28,
-      shadows: -24,
-      highlights: -6,
-      saturation: 40,
-      vibrance: -15,
-      filmGrain: 16,
-      vignette: 30
+      lutIntensity: 78,
+      contrast: 14,
+      shadows: -8,
+      highlights: -4,
+      saturation: 52,
+      vibrance: -10,
+      filmGrain: 10,
+      vignette: 20
     }
   },
   // Neo-Noir & Gece Atmosferi
@@ -992,14 +992,14 @@ export const COLOR_GRADE_PRESETS: GradePreset[] = [
     swatches: ['#141913', '#657224', '#eab308'],
     patch: {
       lutId: 'sodium-vapor-street',
-      lutIntensity: 90,
-      temperature: 16,
-      tint: -12,
-      contrast: 18,
-      shadows: -16,
-      halation: 28,
-      mist: 16,
-      vignette: 24
+      lutIntensity: 78,
+      temperature: 14,
+      tint: -10,
+      contrast: 12,
+      shadows: -6,
+      halation: 18,
+      mist: 8,
+      vignette: 18
     }
   },
   {
@@ -1011,12 +1011,12 @@ export const COLOR_GRADE_PRESETS: GradePreset[] = [
     swatches: ['#110c2e', '#0891b2', '#ec4899'],
     patch: {
       lutId: 'rainy-neon-noir',
-      lutIntensity: 90,
-      contrast: 20,
-      vibrance: 26,
-      halation: 34,
-      mist: 22,
-      vignette: 26
+      lutIntensity: 80,
+      contrast: 14,
+      vibrance: 20,
+      halation: 22,
+      mist: 8,
+      vignette: 18
     }
   },
   {
@@ -1066,13 +1066,13 @@ export const COLOR_GRADE_PRESETS: GradePreset[] = [
     swatches: ['#0b1b2c', '#4b4052', '#ff5b3b'],
     patch: {
       lutId: 'cinestill-800t',
-      lutIntensity: 90,
-      temperature: -14,
-      contrast: 12,
-      halation: 68,
-      mist: 14,
-      filmGrain: 22,
-      vignette: 16
+      lutIntensity: 80,
+      temperature: -12,
+      contrast: 10,
+      halation: 38,
+      mist: 6,
+      filmGrain: 12,
+      vignette: 14
     }
   },
   {
@@ -1103,13 +1103,13 @@ export const COLOR_GRADE_PRESETS: GradePreset[] = [
     swatches: ['#261b12', '#825d3b', '#d6b48a'],
     patch: {
       lutId: 'sepia-archive-1920',
-      lutIntensity: 92,
-      temperature: 22,
-      contrast: 10,
-      shadows: 12,
-      highlights: -10,
-      filmGrain: 36,
-      vignette: 42
+      lutIntensity: 80,
+      temperature: 18,
+      contrast: 8,
+      shadows: 8,
+      highlights: -8,
+      filmGrain: 14,
+      vignette: 24
     }
   },
   // Mevcut Klasik & Stüdyo Şablonları

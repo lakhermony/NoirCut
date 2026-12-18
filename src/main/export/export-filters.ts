@@ -522,6 +522,14 @@ export function buildVideoEncoderConfig(opts: {
         rate.qp,
         '-b:v',
         '0',
+        '-maxrate',
+        '50M',
+        '-bufsize',
+        '100M',
+        '-spatial-aq',
+        '1',
+        '-temporal-aq',
+        '1',
         '-pix_fmt',
         'yuv420p'
       ],
@@ -534,7 +542,18 @@ export function buildVideoEncoderConfig(opts: {
   return {
     encoder: cpuEnc,
     preArgs: [],
-    videoCodecArgs: ['-c:v', cpuEnc, '-preset', 'medium', '-crf', rate.qp, '-pix_fmt', 'yuv420p'],
+    videoCodecArgs: [
+      '-c:v',
+      cpuEnc,
+      '-preset',
+      'medium',
+      '-crf',
+      rate.qp,
+      '-pix_fmt',
+      'yuv420p',
+      '-movflags',
+      '+faststart'
+    ],
     filterParts: opts.filterParts,
     videoMapLabel: '[vout]'
   }

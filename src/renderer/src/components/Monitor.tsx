@@ -248,6 +248,19 @@ export default function Monitor({
 
   const box = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const displaySizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 })
+  useEffect(() => {
+    const el = box.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver((entries) => {
+      const r = entries[0]?.contentRect
+      if (r && r.width > 0 && r.height > 0) {
+        displaySizeRef.current = { w: r.width, h: r.height }
+      }
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
   const imgRef = useRef<HTMLImageElement | null>(null)
   const slotARef = useRef<HTMLVideoElement | null>(null)
   const slotBRef = useRef<HTMLVideoElement | null>(null)
@@ -632,7 +645,9 @@ export default function Monitor({
           pq,
           forceUpload,
           resolvedEffects,
-          clipLocalTime
+          clipLocalTime,
+          displaySizeRef.current.w,
+          displaySizeRef.current.h
         )
         if (ok) setWebglDrawn(true)
       } catch (err) {

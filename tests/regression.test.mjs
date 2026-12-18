@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 31
+const TOTAL_SUITES = 32
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -1050,7 +1050,8 @@ async function runAllTests() {
     assert.deepEqual(nvencMaster.preArgs, [])
     assert.equal(nvencMaster.videoMapLabel, '[vout]')
     assert.deepEqual(nvencMaster.videoCodecArgs, [
-      '-c:v', 'h264_nvenc', '-preset', 'p7', '-tune', 'hq', '-rc', 'vbr', '-cq', '15', '-b:v', '0', '-pix_fmt', 'yuv420p'
+      '-c:v', 'h264_nvenc', '-preset', 'p7', '-tune', 'hq', '-rc', 'vbr', '-cq', '15', '-b:v', '0',
+      '-maxrate', '50M', '-bufsize', '100M', '-spatial-aq', '1', '-temporal-aq', '1', '-pix_fmt', 'yuv420p'
     ])
 
     const nvencDraft = buildVideoEncoderConfig({
@@ -1082,7 +1083,7 @@ async function runAllTests() {
       filterParts: baseFilterParts
     })
     assert.deepEqual(cpuStd.videoCodecArgs, [
-      '-c:v', 'libx264', '-preset', 'medium', '-crf', '22', '-pix_fmt', 'yuv420p'
+      '-c:v', 'libx264', '-preset', 'medium', '-crf', '22', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'
     ])
 
     console.log(`[PASS] 17/${TOTAL_SUITES} Hardware Encoder Resolution & Flag Generation (NVENC / VAAPI / CPU)`)
@@ -1999,6 +2000,44 @@ async function runAllTests() {
     const syncInfo = computeSyncDelta(nextVB, nextAB, 30)
     assert.equal(syncInfo.frames, 0) // aB hem start (-1) hem in (-1) kaydığı için dudak senkronu 0f kaldı!
     console.log(`[PASS] 31/${TOTAL_SUITES} Timeline Edit Solver (Slip, Slide, Ripple Delete & J/L-Cut)`)
+
+    // -------------------------------------------------------------------------
+    // 32) Görüntü Kalitesi Koruması: Nötr Bypass, Encoder AQ/Bitrate & RGBA16F
+    // -------------------------------------------------------------------------
+    const { isNeutralGrade } = require(join(COMPILED_DIR, 'shared/color.js'))
+    assert.equal(isNeutralGrade(defaultColorGrade()), true)
+    for (const sample of [
+      [0, 0, 0],
+      [0.18, 0.42, 0.77],
+      [1, 1, 1]
+    ]) {
+      const [er, eg, eb] = evaluateColorGrade(sample[0], sample[1], sample[2], defaultColorGrade(), null)
+      assert.ok(Math.abs(er - sample[0]) < 1e-6)
+      assert.ok(Math.abs(eg - sample[1]) < 1e-6)
+      assert.ok(Math.abs(eb - sample[2]) < 1e-6)
+    }
+
+    const nvCfg = buildVideoEncoderConfig({
+      encoder: 'h264_nvenc',
+      quality: 'high',
+      vaapiDevice: null,
+      filterParts: ['[0:v]null[vout]']
+    })
+    assert.ok(nvCfg.videoCodecArgs.includes('-spatial-aq'))
+    assert.ok(nvCfg.videoCodecArgs.includes('-temporal-aq'))
+    assert.ok(nvCfg.videoCodecArgs.includes('-maxrate'))
+    assert.ok(nvCfg.videoCodecArgs.includes('50M'))
+    assert.ok(nvCfg.videoCodecArgs.includes('-preset'))
+
+    const cpuCfg = buildVideoEncoderConfig({
+      encoder: 'libx264',
+      quality: 'high',
+      vaapiDevice: null,
+      filterParts: ['[0:v]null[vout]']
+    })
+    assert.ok(cpuCfg.videoCodecArgs.includes('-crf'))
+    assert.ok(cpuCfg.videoCodecArgs.includes('+faststart'))
+    console.log(`[PASS] 32/${TOTAL_SUITES} Görüntü Kalitesi Koruması (Nötr Bypass, NVENC AQ & CPU Faststart)`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

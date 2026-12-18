@@ -257,7 +257,7 @@ export async function exportTimeline(
     }
     vChain.push(
       `fps=${fps}`,
-      `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
+      `scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos`,
       `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
       `setsar=1`
     )
@@ -273,8 +273,8 @@ export async function exportTimeline(
         writeFileSync(cubePath, bakeColorGradeToCube(c.grade, customLuts, 33), 'utf-8')
         bakedLutCache.set(gradeKey, cubeFileName)
       }
-      // tempLutDir çalışma dizini olarak verildiği için göreli dosya adı Windows/ASCII-dışı yollardaki ':' sorununu önler
-      vChain.push(`format=rgb24`, `lut3d=file=${escapeFilterPath(cubeFileName)}:interp=trilinear`)
+      // Yüksek bit derinlikli float RGB (gbrpf32le) üzerinde tetrahedral LUT uygulayarak 8-bit şeritlenmeyi önle
+      vChain.push(`format=gbrpf32le`, `lut3d=file=${escapeFilterPath(cubeFileName)}:interp=tetrahedral`)
 
       const nf = c.grade.noirFilm
       const nfInt = Math.min(1, Math.max(0, (nf?.lookIntensity ?? 100) / 100))
@@ -1162,32 +1162,43 @@ export async function exportTimeline(
     const mainScriptPath = join(tempLutDir, `filtergraph-${enc}.txt`)
     writeFileSync(mainScriptPath, parts.join(';'), 'utf8')
 
+    const finalArgs = [
+      ...preArgs,
+      ...inputArgs,
+      '-filter_complex_script',
+      mainScriptPath,
+      '-map',
+      vMap,
+      '-map',
+      '[aout]',
+      '-t',
+      total.toFixed(4),
+      ...vCodecArgs,
+      '-color_primaries',
+      'bt709',
+      '-color_trc',
+      'bt709',
+      '-colorspace',
+      'bt709',
+      '-color_range',
+      'tv',
+      '-c:a',
+      'aac',
+      '-b:a',
+      aBitrateStr,
+      '-ar',
+      '48000',
+      '-movflags',
+      '+faststart',
+      '-f',
+      ext === 'mov' ? 'mov' : 'mp4',
+      tempOutPath
+    ]
+    console.log('[NoirCut Export] FFmpeg:', bin, finalArgs.join(' '))
+
     return {
       bin,
-      args: [
-        ...preArgs,
-        ...inputArgs,
-        '-filter_complex_script',
-        mainScriptPath,
-        '-map',
-        vMap,
-        '-map',
-        '[aout]',
-        '-t',
-        total.toFixed(4),
-        ...vCodecArgs,
-        '-c:a',
-        'aac',
-        '-b:a',
-        aBitrateStr,
-        '-ar',
-        '48000',
-        '-movflags',
-        '+faststart',
-        '-f',
-        ext === 'mov' ? 'mov' : 'mp4',
-        tempOutPath
-      ]
+      args: finalArgs
     }
   }
 
