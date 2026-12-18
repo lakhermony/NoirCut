@@ -17,6 +17,9 @@ export interface TimelineToolbarProps {
   editTool: EditTool
   setEditTool: (t: EditTool) => void
   onCut: () => void
+  onCopyClips?: () => void
+  onPasteClips?: () => void
+  canPaste?: boolean
   rippleMode: boolean
   onRippleDelete?: () => void
   onDeleteSelected: () => void
@@ -69,6 +72,9 @@ export function TimelineToolbar({
   editTool,
   setEditTool,
   onCut,
+  onCopyClips,
+  onPasteClips,
+  canPaste = false,
   rippleMode,
   onRippleDelete,
   onDeleteSelected,
@@ -211,6 +217,34 @@ export function TimelineToolbar({
           Kes <Kbd>C</Kbd>
         </span>
       </button>
+      {onCopyClips && (
+        <button
+          type="button"
+          data-testid="copy-clips-btn"
+          onClick={onCopyClips}
+          disabled={selectedSetSize === 0}
+          className="chip disabled:opacity-30"
+          title="Kopyala (Ctrl+C)"
+        >
+          <span className="flex items-center gap-1.5">
+            Kopyala <Kbd>Ctrl+C</Kbd>
+          </span>
+        </button>
+      )}
+      {onPasteClips && (
+        <button
+          type="button"
+          data-testid="paste-clips-btn"
+          onClick={onPasteClips}
+          disabled={!canPaste}
+          className="chip disabled:opacity-30"
+          title="Yapıştır (Ctrl+V)"
+        >
+          <span className="flex items-center gap-1.5">
+            Yapıştır <Kbd>Ctrl+V</Kbd>
+          </span>
+        </button>
+      )}
       <button
         data-testid="delete-btn"
         onClick={rippleMode && onRippleDelete ? onRippleDelete : onDeleteSelected}

@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 32
+const TOTAL_SUITES = 33
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -49,6 +49,7 @@ async function runAllTests() {
         join(ROOT, 'src/core/clip-ops.ts'),
         join(ROOT, 'src/core/legacy-adapter.ts'),
         join(ROOT, 'src/shared/timeline.ts'),
+    join(ROOT, 'src/shared/timelineClipboard.ts'),
         join(ROOT, 'src/shared/timelineEditSolver.ts'),
         join(ROOT, 'src/shared/audioAutomation.ts'),
         join(ROOT, 'src/main/export/compileAudioFilterGraph.ts'),
@@ -2038,6 +2039,166 @@ async function runAllTests() {
     assert.ok(cpuCfg.videoCodecArgs.includes('-crf'))
     assert.ok(cpuCfg.videoCodecArgs.includes('+faststart'))
     console.log(`[PASS] 32/${TOTAL_SUITES} Görüntü Kalitesi Koruması (Nötr Bypass, NVENC AQ & CPU Faststart)`)
+
+    // -------------------------------------------------------------------------
+    // 33. Timeline Clip Copy / Paste (Clipboard, Link Groups, Locks & Undo)
+    // -------------------------------------------------------------------------
+    const timelineClipboardMod = require(join(COMPILED_DIR, 'shared/timelineClipboard.js'))
+    const { copyClipsToClipboard, pasteClipsFromClipboard } = timelineClipboardMod
+
+    const baseVideoClip = {
+      id: 'clip-v1',
+      mediaId: 'm1',
+      lane: 'V1',
+      start: 2,
+      duration: 5,
+      inPoint: 1,
+      outPoint: 6,
+      speed: 1,
+      grade: { exposure: 0.2, contrast: 1.1 },
+      effects: [
+        {
+          id: 'fx-1',
+          effectType: 'glow',
+          name: 'Glow',
+          enabled: true,
+          order: 0,
+          params: { intensity: 0.5 },
+          keyframes: [{ id: 'kf-fx-1', time: 0.5, param: 'intensity', value: 0.8, easing: 'linear' }],
+        },
+      ],
+      keyframes: [{ id: 'kf-tr-1', time: 0.2, prop: 'scale', value: 1.1, easing: 'linear' }],
+      volumeKeyframes: [{ id: 'vkf-1', timeSec: 0, gainDb: -3, easing: 'linear' }],
+      linkGroupId: 'grp-orig',
+      groupId: 'grp-orig',
+      linkedClipId: 'clip-a1',
+      syncDelta: 0.4,
+    }
+    const baseAudioClip = {
+      id: 'clip-a1',
+      mediaId: 'm1',
+      lane: 'A1',
+      start: 2.4, // J/L-Cut offset
+      duration: 5,
+      inPoint: 1,
+      outPoint: 6,
+      speed: 1,
+      volumeKeyframes: [{ id: 'vkf-2', timeSec: 1, gainDb: 0, easing: 'easeInOut' }],
+      linkGroupId: 'grp-orig',
+      groupId: 'grp-orig',
+      linkedClipId: 'clip-v1',
+      syncDelta: 0.4,
+    }
+    const clipboardDefaultLanes = {
+      V1: { id: 'V1', locked: false, syncLock: true },
+      V2: { id: 'V2', locked: false, syncLock: true },
+      A1: { id: 'A1', locked: false, syncLock: true },
+      A2: { id: 'A2', locked: false, syncLock: true },
+    }
+
+    // 33.1 Single clip copy -> paste twice -> unique IDs & independent mutation
+    const singleCopy = copyClipsToClipboard([baseVideoClip], ['clip-v1'])
+    assert.ok(singleCopy && singleCopy.length === 1, 'Single clip should be copied')
+    const paste1 = pasteClipsFromClipboard({
+      clipboard: singleCopy,
+      clips: [baseVideoClip],
+      lanes: clipboardDefaultLanes,
+      playheadSec: 10,
+    })
+    assert.equal(paste1.ok, true)
+    assert.equal(paste1.pastedIds.length, 1)
+    const pastedClip1 = paste1.nextClips.find((c) => c.id === paste1.pastedIds[0])
+    assert.ok(pastedClip1 && pastedClip1.id !== baseVideoClip.id, 'Pasted clip ID must be unique')
+    assert.equal(pastedClip1.start, 10)
+    assert.notEqual(pastedClip1.effects[0].id, baseVideoClip.effects[0].id, 'Effect ID must be regenerated')
+    assert.notEqual(pastedClip1.effects[0].keyframes[0].id, baseVideoClip.effects[0].keyframes[0].id, 'Effect keyframe ID must be regenerated')
+    assert.notEqual(pastedClip1.volumeKeyframes[0].id, baseVideoClip.volumeKeyframes[0].id, 'Volume keyframe ID must be regenerated')
+
+    // Mutate pasted clip and verify original is unaffected
+    pastedClip1.grade.exposure = 1.5
+    pastedClip1.effects[0].params.intensity = 0.99
+    pastedClip1.volumeKeyframes[0].gainDb = 6
+    assert.equal(baseVideoClip.grade.exposure, 0.2)
+    assert.equal(baseVideoClip.effects[0].params.intensity, 0.5)
+    assert.equal(baseVideoClip.volumeKeyframes[0].gainDb, -3)
+
+    const paste2 = pasteClipsFromClipboard({
+      clipboard: singleCopy,
+      clips: paste1.nextClips,
+      lanes: clipboardDefaultLanes,
+      playheadSec: 20,
+    })
+    assert.equal(paste2.ok, true)
+    assert.notEqual(paste2.pastedIds[0], paste1.pastedIds[0], 'Second paste must produce another unique ID')
+
+    // 33.2 Linked A/V (J/L-Cut) copy-paste preserves relative offset & remaps linkGroupId/linkedClipId
+    const linkedCopy = copyClipsToClipboard([baseVideoClip, baseAudioClip], ['clip-v1'])
+    assert.ok(linkedCopy && linkedCopy.length === 2, 'Linked partner should be included in copy')
+    const linkedPaste = pasteClipsFromClipboard({
+      clipboard: linkedCopy,
+      clips: [baseVideoClip, baseAudioClip],
+      lanes: clipboardDefaultLanes,
+      playheadSec: 12,
+    })
+    assert.equal(linkedPaste.ok, true)
+    assert.equal(linkedPaste.pastedIds.length, 2)
+    const pv = linkedPaste.nextClips.find((c) => c.id === linkedPaste.pastedIds[0])
+    const pa = linkedPaste.nextClips.find((c) => c.id === linkedPaste.pastedIds[1])
+    assert.ok(pv && pa)
+    assert.equal(pv.start, 12)
+    assert.ok(Math.abs(pa.start - 12.4) < 1e-6, 'Relative J/L-Cut offset must be preserved')
+    assert.ok(pv.linkGroupId && pv.linkGroupId !== 'grp-orig', 'New linkGroupId must be generated')
+    assert.equal(pv.linkGroupId, pa.linkGroupId, 'Pasted A/V pair must share new linkGroupId')
+    assert.equal(pv.linkedClipId, pa.id, 'linkedClipId must be remapped to new partner')
+    assert.equal(pa.linkedClipId, pv.id, 'linkedClipId must be remapped to new video clip')
+    assert.equal(baseVideoClip.linkGroupId, 'grp-orig', 'Original clip linkGroupId must remain untouched')
+
+    // 33.3 Locked track & collision safety
+    const allLockedLanes = {
+      V1: { id: 'V1', locked: true, syncLock: true },
+      V2: { id: 'V2', locked: true, syncLock: true },
+    }
+    const lockedRes = pasteClipsFromClipboard({
+      clipboard: singleCopy,
+      clips: [baseVideoClip],
+      lanes: allLockedLanes,
+      playheadSec: 10,
+    })
+    assert.equal(lockedRes.ok, false, 'Pasting when all compatible lanes are locked must fail safely')
+    assert.equal(lockedRes.nextClips.length, 1)
+
+    const partialLockedLanes = {
+      V1: { id: 'V1', locked: true, syncLock: true },
+      V2: { id: 'V2', locked: false, syncLock: true },
+    }
+    const fallbackRes = pasteClipsFromClipboard({
+      clipboard: singleCopy,
+      clips: [baseVideoClip],
+      lanes: partialLockedLanes,
+      playheadSec: 2,
+    })
+    assert.equal(fallbackRes.ok, true)
+    const fallbackClip = fallbackRes.nextClips.find((c) => c.id === fallbackRes.pastedIds[0])
+    assert.equal(fallbackClip.lane, 'V2', 'Must fall back to unlocked compatible lane V2')
+
+    // 33.4 Single Undo/Redo transaction cleanly removes all pasted clips
+    const clipboardHistoryMod = require(join(COMPILED_DIR, 'shared/history-core.js'))
+    const baseDoc = clipboardHistoryMod.createDefaultProjectDocument()
+    baseDoc.clips = [baseVideoClip, baseAudioClip]
+    let clipboardHState = clipboardHistoryMod.createHistoryCoreState(baseDoc)
+    const committed = clipboardHistoryMod.commitHistoryStep(
+      clipboardHState,
+      'Klip Yapıştır',
+      (draft) => {
+        draft.clips = linkedPaste.nextClips
+      },
+    )
+    clipboardHState = committed.state
+    assert.equal(clipboardHState.present.clips.length, 4)
+    const undone = clipboardHistoryMod.undoHistory(clipboardHState)
+    assert.equal(undone.state.present.clips.length, 2, 'Single Ctrl+Z must remove all pasted clips at once')
+
+    console.log(`[PASS] 33/${TOTAL_SUITES} Timeline Klip Kopyala / Yapıştır (Derin Kopya, Bağlı Grup, Kilitli İz & Tek Adım Undo)`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

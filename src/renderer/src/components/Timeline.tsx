@@ -137,6 +137,9 @@ export default function Timeline({
   onToggleSyncLock,
   onReplaceClips,
   onTwoUpPreviewChange,
+  onCopyClips,
+  onPasteClips,
+  canPaste = false,
   height = 284
 }: {
   clips: TimelineClip[]
@@ -226,6 +229,9 @@ export default function Timeline({
   onToggleSyncLock?: (lane: LaneId) => void
   onReplaceClips?: (nextClips: TimelineClip[]) => void
   onTwoUpPreviewChange?: (preview: SolverPreviewFrames | null) => void
+  onCopyClips?: () => void
+  onPasteClips?: () => void
+  canPaste?: boolean
   height?: number
 }) {
   const area = useRef<HTMLDivElement>(null)
@@ -1316,6 +1322,9 @@ export default function Timeline({
         editTool={editTool}
         setEditTool={setEditTool}
         onCut={onCut}
+        onCopyClips={onCopyClips}
+        onPasteClips={onPasteClips}
+        canPaste={canPaste}
         rippleMode={rippleMode}
         onRippleDelete={onRippleDelete}
         onDeleteSelected={onDeleteSelected}
@@ -2675,6 +2684,35 @@ export default function Timeline({
             </span>
             <span className="text-[var(--accent)]">KURGU</span>
           </div>
+          {onCopyClips && (
+            <button
+              type="button"
+              data-testid="ctx-copy-clips-btn"
+              onClick={() => {
+                onCopyClips()
+                setClipMenu(null)
+              }}
+              className="mt-1 flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium text-white/90 transition hover:bg-white/10"
+            >
+              <span>Kopyala</span>
+              <span className="font-mono text-[9.5px] text-white/45">Ctrl+C</span>
+            </button>
+          )}
+          {onPasteClips && (
+            <button
+              type="button"
+              data-testid="ctx-paste-clips-btn"
+              disabled={!canPaste}
+              onClick={() => {
+                onPasteClips()
+                setClipMenu(null)
+              }}
+              className="mt-0.5 flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium text-white/90 transition hover:bg-white/10 disabled:opacity-35"
+            >
+              <span>Playhead Konumuna Yapıştır</span>
+              <span className="font-mono text-[9.5px] text-white/45">Ctrl+V</span>
+            </button>
+          )}
           {onGroupSelected && selectedSet.size >= 1 && (
             <button
               type="button"

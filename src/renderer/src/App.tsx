@@ -64,6 +64,11 @@ import {
   solveSplitEdgeTrim,
   type SolverPreviewFrames
 } from '../../shared/timelineEditSolver'
+import {
+  copyClipsToClipboard,
+  pasteClipsFromClipboard,
+  type TimelineClipboardEntry
+} from '../../shared/timelineClipboard'
 import type { EditTool } from './components/timeline/TimelineToolbar'
 import type { NoirCutProject } from '../../shared/project'
 import {
@@ -263,6 +268,7 @@ export default function App() {
   const [focusedEffectId, setFocusedEffectId] = useState<string | null>(null)
   const [editTool, setEditTool] = useState<EditTool>('select')
   const [twoUpPreview, setTwoUpPreview] = useState<SolverPreviewFrames | null>(null)
+  const [timelineClipboard, setTimelineClipboard] = useState<TimelineClipboardEntry[]>([])
   const selectedClipId = selectedClipIds[0] ?? null
 
   const setSelectedClipId = useCallback((id: string | null) => {
@@ -1107,6 +1113,46 @@ export default function App() {
     },
     [setClips]
   )
+
+  const copySelectedClips = useCallback(() => {
+    const ids = stateSnapshotRef.current.selectedClipIds
+    if (ids.length === 0) return
+    const copied = copyClipsToClipboard(history.docRef.current.present.clips, ids)
+    if (!copied || copied.length === 0) return
+    setTimelineClipboard(copied)
+    showToast(
+      copied.length > 1 ? `${copied.length} klip panoya kopyalandı` : 'Klip kopyalandı'
+    )
+  }, [history.docRef, showToast])
+
+  const pasteClipsAction = useCallback(() => {
+    if (timelineClipboard.length === 0) return
+    const doc = history.docRef.current.present
+    const res = pasteClipsFromClipboard({
+      clipboard: timelineClipboard,
+      clips: doc.clips,
+      lanes: doc.lanes,
+      playheadSec: player.timeRef.current
+    })
+    if (!res.ok) {
+      if (res.error) showToast(res.error)
+      return
+    }
+    history.commit(
+      res.pastedIds.length > 1
+        ? `Toplu Klip Yapıştır (${res.pastedIds.length})`
+        : 'Klip Yapıştır',
+      (draft) => {
+        draft.clips = res.nextClips
+      }
+    )
+    setSelectedClipIds(res.pastedIds)
+    showToast(
+      res.pastedIds.length > 1
+        ? `${res.pastedIds.length} klip playhead konumuna yapıştırıldı`
+        : 'Playhead konumuna yapıştırıldı'
+    )
+  }, [history, player.timeRef, showToast, timelineClipboard])
 
   const handleAtomicRippleDelete = useCallback(() => {
     const ids = stateSnapshotRef.current.selectedClipIds
@@ -3249,9 +3295,9 @@ export default function App() {
   // I / O = Giriş/Çıkış işaretle, M = Sahne İşaretçisi (Case Marker), C = kes, Delete/Backspace = sil, Ctrl+Z / Ctrl+Shift+Z = Geri Al / Yinele
   useEffect(() => {
     const isTyping = (t: EventTarget | null) => {
-      const el = t as HTMLElement | null
+      const el = (t as HTMLElement | null) ?? (document.activeElement as HTMLElement | null)
       if (!el) return false
-      if (el.tagName === 'TEXTAREA' || el.isContentEditable) return true
+      if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable) return true
       if (el.tagName === 'INPUT') {
         const type = (el as HTMLInputElement).type
         return type !== 'range' && type !== 'checkbox' && type !== 'radio' && type !== 'button'
@@ -3283,6 +3329,20 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && keyLower === 'y') {
         e.preventDefault()
         handleRedo()
+        return
+      }
+      if ((e.ctrlKey || e.metaKey) && keyLower === 'c' && !e.shiftKey && !e.altKey) {
+        const selText = window.getSelection?.()?.toString() ?? ''
+        if (selText.length > 0 || showLauncher || exportOpen || aboutOpen || pendingRecovery) return
+        e.preventDefault()
+        copySelectedClips()
+        return
+      }
+      if ((e.ctrlKey || e.metaKey) && keyLower === 'v' && !e.shiftKey && !e.altKey) {
+        const selText = window.getSelection?.()?.toString() ?? ''
+        if (selText.length > 0 || showLauncher || exportOpen || aboutOpen || pendingRecovery) return
+        e.preventDefault()
+        pasteClipsAction()
         return
       }
       if ((e.ctrlKey || e.metaKey) && keyLower === 'a') {
@@ -4083,6 +4143,9 @@ export default function App() {
             onToggleSyncLock={toggleSyncLock}
             onReplaceClips={handleReplaceClips}
             onTwoUpPreviewChange={setTwoUpPreview}
+            onCopyClips={copySelectedClips}
+            onPasteClips={pasteClipsAction}
+            canPaste={timelineClipboard.length > 0}
           />
         </>
       )}
