@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 30
+const TOTAL_SUITES = 31
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -49,6 +49,7 @@ async function runAllTests() {
         join(ROOT, 'src/core/clip-ops.ts'),
         join(ROOT, 'src/core/legacy-adapter.ts'),
         join(ROOT, 'src/shared/timeline.ts'),
+        join(ROOT, 'src/shared/timelineEditSolver.ts'),
         join(ROOT, 'src/shared/audioAutomation.ts'),
         join(ROOT, 'src/main/export/compileAudioFilterGraph.ts'),
         join(ROOT, 'src/shared/analog-film.ts'),
@@ -1864,6 +1865,140 @@ async function runAllTests() {
       'C\\:/Users/Test/AppData/Local/Temp/lut.cube'
     )
     console.log(`[PASS] 30/${TOTAL_SUITES} Standart .cube Ayrıştırıcı, Baked 3D LUT & FFmpeg Yol Kaçışı`)
+
+    // -------------------------------------------------------------------------
+    // 31) Timeline Edit Solver: Slip (Y), Slide (U), Ripple Delete & J/L-Cut
+    // -------------------------------------------------------------------------
+    const { computeSyncDelta } = require(join(COMPILED_DIR, 'shared/timeline.js'))
+    const {
+      solveRippleDelete,
+      solveSlideEdit,
+      solveSlipEdit,
+      solveSplitEdgeTrim
+    } = require(join(COMPILED_DIR, 'shared/timelineEditSolver.js'))
+
+    const solverLanes = {
+      V1: { muted: false, solo: false, locked: false, syncLock: true },
+      A1: { muted: false, solo: false, locked: false, syncLock: true },
+      A2: { muted: false, solo: false, locked: false, syncLock: false }
+    }
+    const mediaDurs = { m1: 20, m2: 20, m3: 20 }
+
+    // 1. SLIP: start & duration sabit, sourceIn [0..sourceDuration-duration] kırpılır, volumeKeyframes kayar
+    const slipBase = [
+      {
+        id: 'v1',
+        mediaId: 'm1',
+        name: 'V1',
+        lane: 'V1',
+        start: 2,
+        in: 4,
+        duration: 5,
+        gainDb: 0,
+        fadeIn: 0,
+        fadeOut: 0,
+        audioDetached: false,
+        volumeKeyframes: [{ id: 'vk1', timeSec: 2, gainDb: -6, easing: 'linear' }]
+      }
+    ]
+    const slipRes = solveSlipEdit({
+      clips: slipBase,
+      lanes: solverLanes,
+      clipId: 'v1',
+      deltaSec: -2,
+      mediaDurations: mediaDurs,
+      fps: 30
+    })
+    assert.equal(slipRes.clips[0].start, 2)
+    assert.equal(slipRes.clips[0].duration, 5)
+    assert.equal(slipRes.clips[0].in, 6)
+    assert.equal(slipRes.clips[0].volumeKeyframes[0].timeSec, 0)
+    // Sınıra çarpma testi (in=4'ten sola -10s kaydırma -> maxIn=15 sınırına çarpmalı)
+    const slipLimit = solveSlipEdit({
+      clips: slipBase,
+      lanes: solverLanes,
+      clipId: 'v1',
+      deltaSec: -20,
+      mediaDurations: mediaDurs,
+      fps: 30
+    })
+    assert.equal(slipLimit.clips[0].in, 15)
+    assert.equal(slipLimit.hitHandleLimit, 'end')
+
+    // 2. SLIDE: A, B, C komşu sınırlarından en darına göre kırpma ve B'nin in/duration sabitliği
+    const slideClips = [
+      { id: 'A', mediaId: 'm1', name: 'A', lane: 'V1', start: 0, in: 1, duration: 4, gainDb: 0, fadeIn: 0, fadeOut: 0, audioDetached: false },
+      { id: 'B', mediaId: 'm2', name: 'B', lane: 'V1', start: 4, in: 3, duration: 3, gainDb: 0, fadeIn: 0, fadeOut: 0, audioDetached: false },
+      { id: 'C', mediaId: 'm3', name: 'C', lane: 'V1', start: 7, in: 2, duration: 4, gainDb: 0, fadeIn: 0, fadeOut: 0, audioDetached: false }
+    ]
+    // Sola -5s isteniyor ancak C'nin baş payı in=2 olduğu için en fazla -2s kayabilmeli
+    const slideRes = solveSlideEdit({
+      clips: slideClips,
+      lanes: solverLanes,
+      clipId: 'B',
+      deltaSec: -5,
+      mediaDurations: mediaDurs,
+      fps: 30
+    })
+    assert.equal(slideRes.appliedDelta, -2)
+    assert.equal(slideRes.hitHandleLimit, 'start')
+    assert.equal(slideRes.clips[0].duration, 2) // A: 4 - 2
+    assert.equal(slideRes.clips[1].start, 2)    // B: 4 - 2
+    assert.equal(slideRes.clips[1].duration, 3) // B duration sabit
+    assert.equal(slideRes.clips[1].in, 3)       // B sourceIn sabit
+    assert.equal(slideRes.clips[2].start, 5)    // C: 7 - 2
+    assert.equal(slideRes.clips[2].in, 0)       // C in: 2 - 2
+    assert.equal(slideRes.clips[2].duration, 6) // C: 4 + 2
+
+    // 3. RIPPLE DELETE: syncLock: true izler + işaretçiler + altyazılar kayar; syncLock: false sabit kalır
+    const rippleClips = [
+      { id: 'r1', mediaId: 'm1', name: 'R1', lane: 'V1', start: 0, in: 0, duration: 3, gainDb: 0, fadeIn: 0, fadeOut: 0, audioDetached: false },
+      { id: 'r2', mediaId: 'm2', name: 'R2', lane: 'V1', start: 3, in: 0, duration: 4, gainDb: 0, fadeIn: 0, fadeOut: 0, audioDetached: false },
+      { id: 'bgm', mediaId: 'm3', name: 'BGM', lane: 'A2', start: 4, in: 0, duration: 6, gainDb: -6, fadeIn: 0, fadeOut: 0, audioDetached: false }
+    ]
+    const rippleRes = solveRippleDelete({
+      clips: rippleClips,
+      lanes: solverLanes,
+      markers: [{ id: 'mk1', time: 5, title: 'Cut', color: 'amber' }],
+      subtitles: [{ id: 'sb1', start: 4, end: 6, text: 'Merhaba' }],
+      targetClipIds: ['r1']
+    })
+    assert.equal(rippleRes.clips.find((c) => c.id === 'r2').start, 0)
+    assert.equal(rippleRes.clips.find((c) => c.id === 'bgm').start, 4) // syncLock: false -> sabit
+    assert.equal(rippleRes.markers[0].time, 2)
+    assert.equal(rippleRes.subtitles[0].start, 1)
+
+    // 4. J-CUT / L-CUT & computeSyncDelta
+    const jlClips = [
+      { id: 'vA', mediaId: 'm1', name: 'vA', lane: 'V1', start: 0, in: 0, duration: 5, gainDb: 0, fadeIn: 0, fadeOut: 0, audioDetached: false, linkGroupId: 'gA' },
+      { id: 'aA', mediaId: 'm1', name: 'aA', lane: 'A1', start: 0, in: 0, duration: 5, gainDb: 0, fadeIn: 0, fadeOut: 0, audioDetached: false, linkGroupId: 'gA' },
+      { id: 'vB', mediaId: 'm2', name: 'vB', lane: 'V1', start: 5, in: 2, duration: 5, gainDb: 0, fadeIn: 0, fadeOut: 0, audioDetached: false, linkGroupId: 'gB' },
+      { id: 'aB', mediaId: 'm2', name: 'aB', lane: 'A1', start: 5, in: 2, duration: 5, gainDb: 0, fadeIn: 0, fadeOut: 0, audioDetached: false, linkGroupId: 'gB' }
+    ]
+    const jCutRes = solveSplitEdgeTrim({
+      clips: jlClips,
+      lanes: solverLanes,
+      clipId: 'aB',
+      edge: 'left',
+      deltaSec: -1,
+      mediaDurations: mediaDurs,
+      bypassLink: true,
+      crossfadeFrames: 5,
+      fps: 30
+    })
+    const nextVA = jCutRes.clips.find((c) => c.id === 'vA')
+    const nextAA = jCutRes.clips.find((c) => c.id === 'aA')
+    const nextVB = jCutRes.clips.find((c) => c.id === 'vB')
+    const nextAB = jCutRes.clips.find((c) => c.id === 'aB')
+    assert.equal(nextVA.duration, 5) // Video A dokunulmadı
+    assert.equal(nextVB.start, 5)    // Video B dokunulmadı
+    assert.equal(nextAB.start, 4)    // Ses B 1s öne çekildi (J-Cut)
+    assert.equal(nextAB.linkGroupId, 'gB') // linkGroupId korundu
+    assert.equal(nextAA.duration, 4) // Komşu Ses A geri çekildi
+    assert.ok((nextAB.fadeInSec ?? 0) > 0 && (nextAA.fadeOutSec ?? 0) > 0) // Crossfade eklendi
+    const syncInfo = computeSyncDelta(nextVB, nextAB, 30)
+    assert.equal(syncInfo.frames, 0) // aB hem start (-1) hem in (-1) kaydığı için dudak senkronu 0f kaldı!
+    console.log(`[PASS] 31/${TOTAL_SUITES} Timeline Edit Solver (Slip, Slide, Ripple Delete & J/L-Cut)`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

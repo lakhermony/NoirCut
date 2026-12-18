@@ -59,6 +59,12 @@ import {
 } from '../../shared/timeline'
 import { splitKeyframesAt } from '../../shared/audioAutomation'
 import { createDefaultProjectDocument } from '../../shared/history-core'
+import {
+  solveRippleDelete,
+  solveSplitEdgeTrim,
+  type SolverPreviewFrames
+} from '../../shared/timelineEditSolver'
+import type { EditTool } from './components/timeline/TimelineToolbar'
 import type { NoirCutProject } from '../../shared/project'
 import {
   CURRENT_PROJECT_SCHEMA_VERSION,
@@ -255,6 +261,8 @@ export default function App() {
   const [selectedEffectClipId, setSelectedEffectClipId] = useState<string | null>(null)
   const [selectedTransitionClipId, setSelectedTransitionClipId] = useState<string | null>(null)
   const [focusedEffectId, setFocusedEffectId] = useState<string | null>(null)
+  const [editTool, setEditTool] = useState<EditTool>('select')
+  const [twoUpPreview, setTwoUpPreview] = useState<SolverPreviewFrames | null>(null)
   const selectedClipId = selectedClipIds[0] ?? null
 
   const setSelectedClipId = useCallback((id: string | null) => {
@@ -1079,6 +1087,81 @@ export default function App() {
       })
     },
     [recordHistory]
+  )
+
+  const toggleSyncLock = useCallback(
+    (lane: LaneId) => {
+      recordHistory(`${lane} Sync-Lock`)
+      setLanes((ls) => {
+        const cur = ls[lane] ?? { muted: false, solo: false }
+        const curSync = cur.syncLock !== false
+        return { ...ls, [lane]: { ...cur, syncLock: !curSync } }
+      })
+    },
+    [recordHistory]
+  )
+
+  const handleReplaceClips = useCallback(
+    (nextClips: TimelineClip[]) => {
+      setClips(nextClips)
+    },
+    [setClips]
+  )
+
+  const handleAtomicRippleDelete = useCallback(() => {
+    const ids = stateSnapshotRef.current.selectedClipIds
+    if (ids.length === 0) return
+    const doc = history.docRef.current.present
+    const res = solveRippleDelete({
+      clips: doc.clips,
+      lanes: doc.lanes,
+      markers: doc.markers,
+      subtitles: doc.subtitles,
+      targetClipIds: ids
+    })
+    history.commit(ids.length > 1 ? `Toplu Ripple Silme (${ids.length})` : 'Ripple Delete', (draft) => {
+      draft.clips = res.clips
+      draft.markers = res.markers
+      draft.subtitles = res.subtitles
+    })
+    setSelectedClipIds([])
+    showToast(`Ripple Delete (${Math.abs(res.appliedDelta).toFixed(2)}s kaydırıldı)`)
+  }, [history, showToast])
+
+  const handleApplyJLCutMacro = useCallback(
+    (kind: 'j' | 'l', frames = 12) => {
+      const selId = stateSnapshotRef.current.selectedClipId
+      const doc = history.docRef.current.present
+      const target =
+        (selId ? doc.clips.find((c) => c.id === selId) : undefined) ??
+        doc.clips.find((c) => isAudioLane(c.lane) && player.time >= c.start && player.time <= clipEnd(c))
+      if (!target) {
+        showToast('J/L-Cut için bir ses klibi seçin')
+        return
+      }
+      const fps = player.currentMedia?.fps || 30
+      const deltaSec = (frames / fps) * (kind === 'j' ? -1 : 1)
+      const mediaDurations: Record<string, number> = {}
+      for (const m of lib.items) {
+        if (m.duration > 0) mediaDurations[m.id] = m.duration
+      }
+      const res = solveSplitEdgeTrim({
+        clips: doc.clips,
+        lanes: doc.lanes,
+        clipId: target.id,
+        edge: kind === 'j' ? 'left' : 'right',
+        deltaSec,
+        mediaDurations,
+        bypassLink: true,
+        crossfadeFrames: 5,
+        fps
+      })
+      history.commit(kind === 'j' ? 'J-Cut Makrosu' : 'L-Cut Makrosu', (draft) => {
+        draft.clips = res.clips
+      })
+      showToast(`${kind === 'j' ? 'J-Cut' : 'L-Cut'} (${frames} kare) uygulandı`)
+    },
+    [history, lib.items, player.currentMedia?.fps, player.time, showToast]
   )
 
   const toggleHideLane = useCallback(
@@ -3212,12 +3295,39 @@ export default function App() {
         handleGroupSelected()
         return
       }
+      if ((e.ctrlKey || e.metaKey) && keyLower === 'l') {
+        e.preventDefault()
+        handleLinkSelected()
+        return
+      }
       if (e.key === 'Escape') {
         if (stateSnapshotRef.current.selectedClipIds.length > 0) {
           e.preventDefault()
           handleClearSelection()
           return
         }
+      }
+      if (e.shiftKey && keyLower === 'j' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault()
+        handleApplyJLCutMacro('j', 12)
+        return
+      }
+      if (e.shiftKey && keyLower === 'l' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault()
+        handleApplyJLCutMacro('l', 12)
+        return
+      }
+      if (keyLower === 'v' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        setEditTool('select')
+        return
+      }
+      if (keyLower === 'y' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        setEditTool('slip')
+        return
+      }
+      if (keyLower === 'u' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        setEditTool('slide')
+        return
       }
       if (e.code === 'Space') {
         e.preventDefault()
@@ -3250,7 +3360,7 @@ export default function App() {
         if (selectedEffectClipId) {
           removeEffectClip(selectedEffectClipId)
         } else if (e.shiftKey || rippleMode) {
-          rippleDeleteSelected()
+          handleAtomicRippleDelete()
         } else {
           deleteSelected()
         }
@@ -3764,6 +3874,8 @@ export default function App() {
               onBeginTransaction={history.beginTransaction}
               onCommitTransaction={history.commitTransaction}
               onAbortTransaction={history.abortTransaction}
+              twoUpPreview={twoUpPreview}
+              twoUpMediaMap={Object.fromEntries(mediaMap.entries())}
               wbPickerActive={wbPickerActive}
               onPickWbRgb={handlePickWbRgb}
               onCancelWbPicker={() => setWbPickerActive(false)}
@@ -3966,6 +4078,11 @@ export default function App() {
             onBeginTransaction={history.beginTransaction}
             onCommitTransaction={history.commitTransaction}
             onAbortTransaction={history.abortTransaction}
+            editTool={editTool}
+            onEditToolChange={setEditTool}
+            onToggleSyncLock={toggleSyncLock}
+            onReplaceClips={handleReplaceClips}
+            onTwoUpPreviewChange={setTwoUpPreview}
           />
         </>
       )}

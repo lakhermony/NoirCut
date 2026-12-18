@@ -552,6 +552,8 @@ export interface TimelineClip {
   effects?: EffectInstance[]
   /** Klip Gruplama (Clip Grouping) kimliği */
   groupId?: string | null
+  /** Bağlı Video/Ses ortak grup kimliği (linkGroupId) */
+  linkGroupId?: string | null
   /** Bağlı Video/Ses (Linked A/V) eş klip kimliği */
   linkedClipId?: string | null
   /** Sesi Ayır sonrası J-Cut / L-Cut senkron farkı takibi için eş çift kimliği */
@@ -564,10 +566,36 @@ export interface LaneState {
   muted: boolean
   solo: boolean
   locked?: boolean
+  /** Ripple Delete sırasında izdeki kliplerin birlikte kaydırılması (varsayılan true) */
+  syncLock?: boolean
   hidden?: boolean
   order?: number
 }
 export type LaneMap = Record<LaneId, LaneState>
+
+export function isLaneSyncLocked(lanes: LaneMap, laneId: LaneId): boolean {
+  return lanes[laneId]?.syncLock !== false
+}
+
+export function getEffectiveLinkGroupId(
+  c: Pick<TimelineClip, 'linkGroupId' | 'groupId' | 'syncPairId'>
+): string | null {
+  return c.linkGroupId ?? c.groupId ?? c.syncPairId ?? null
+}
+
+/**
+ * Aynı linkGroupId paylaşan video ve ses klibi arasındaki senkron sapmasını hesaplar:
+ * syncDelta = (audio.timelineStart - audio.sourceIn) - (video.timelineStart - video.sourceIn)
+ */
+export function computeSyncDelta(
+  videoClip: Pick<TimelineClip, 'start' | 'in'>,
+  audioClip: Pick<TimelineClip, 'start' | 'in'>,
+  fps = 30
+): { sec: number; frames: number } {
+  const sec = Number(((audioClip.start - audioClip.in) - (videoClip.start - videoClip.in)).toFixed(4))
+  const frames = Math.round(sec * fps)
+  return { sec, frames }
+}
 
 export function defaultLanes(): LaneMap {
   return {

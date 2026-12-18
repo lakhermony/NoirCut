@@ -6,6 +6,7 @@ import {
   type EffectClip
 } from '../../../shared/effects'
 import type { LaneMap } from '../../../shared/timeline'
+import type { SolverPreviewFrames } from '../../../shared/timelineEditSolver'
 import type { CreditConfig } from '../../../shared/credits'
 import type { Lut3D } from '../../../shared/lut'
 import {
@@ -86,6 +87,8 @@ export default function Monitor({
   subtitleStyle,
   sourceMedia = null,
   onInsertFromSource,
+  twoUpPreview = null,
+  twoUpMediaMap,
   onShowToast
 }: {
   media: MediaItem | null
@@ -158,6 +161,8 @@ export default function Monitor({
   subtitleStyle?: SubtitleStyleConfig
   sourceMedia?: MediaItem | null
   onInsertFromSource?: (m: MediaItem, inTime: number, outTime: number) => void
+  twoUpPreview?: SolverPreviewFrames | null
+  twoUpMediaMap?: Record<string, MediaItem>
   onShowToast?: (msg: string) => void
 }) {
   const [wipe, setWipe] = useState(50)
@@ -1684,6 +1689,64 @@ export default function Monitor({
                 </div>
               )}
             </>
+          )}
+          {/* Slip / Slide Otomatik 2-Up Kare Önizlemesi */}
+          {twoUpPreview && (
+            <div
+              data-testid="two-up-preview"
+              className="pointer-events-none absolute inset-0 z-40 grid grid-cols-2 gap-1 bg-black/95 p-1"
+            >
+              {(
+                [
+                  {
+                    label: twoUpPreview.leftLabel,
+                    t: twoUpPreview.leftTimeSec,
+                    m: twoUpPreview.leftMediaId ? twoUpMediaMap?.[twoUpPreview.leftMediaId] ?? media : media
+                  },
+                  {
+                    label: twoUpPreview.rightLabel,
+                    t: twoUpPreview.rightTimeSec,
+                    m: twoUpPreview.rightMediaId ? twoUpMediaMap?.[twoUpPreview.rightMediaId] ?? media : media
+                  }
+                ] as const
+              ).map((pane, idx) => (
+                <div
+                  key={idx}
+                  className="relative flex items-center justify-center overflow-hidden rounded-lg border border-white/15 bg-black"
+                >
+                  {pane.m && pane.m.mediaKind !== 'audio' && pane.m.mediaKind !== 'image' ? (
+                    <video
+                      src={pane.m.url}
+                      muted
+                      playsInline
+                      preload="auto"
+                      ref={(el) => {
+                        if (!el) return
+                        const targetT = Math.max(0, pane.t)
+                        if (Math.abs(el.currentTime - targetT) > 0.02) {
+                          requestAnimationFrame(() => {
+                            try {
+                              el.currentTime = targetT
+                            } catch {
+                              // yoksay
+                            }
+                          })
+                        }
+                      }}
+                      className="h-full w-full object-contain"
+                    />
+                  ) : pane.m?.mediaKind === 'image' ? (
+                    <img src={pane.m.url} alt="" className="h-full w-full object-contain" />
+                  ) : (
+                    <div className="font-mono text-[10px] text-white/45">SES KLİBİ</div>
+                  )}
+                  <div className="absolute left-2 top-2 flex items-center gap-1.5 rounded bg-black/80 px-2 py-0.5 font-mono text-[9.5px] ring-1 ring-[var(--accent)]/45">
+                    <span className="font-bold text-[var(--accent)]">{pane.label}</span>
+                    <span className="text-white/85">{fmt(pane.t)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       </div>

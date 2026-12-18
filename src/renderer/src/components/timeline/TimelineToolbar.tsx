@@ -3,7 +3,7 @@ import type { CaseMarker, LaneId, TimelineClip } from '../../../../shared/timeli
 import { fmt } from '../../lib/format'
 import { Kbd, MAX_ZOOM, SHORTCUT_GUIDE, shuttleLabel } from './TimelineConstants'
 
-export type EditTool = 'select' | 'razor' | 'slip' | 'roll'
+export type EditTool = 'select' | 'razor' | 'slip' | 'slide' | 'roll'
 
 export interface TimelineToolbarProps {
   playing: boolean
@@ -179,6 +179,7 @@ export function TimelineToolbar({
             ['select', 'Seç (V)', 'Seçim ve Taşıma Aracı (V)'],
             ['razor', 'Jilet (B)', 'Razor / Blade Kesim Aracı — Klibe tıklayarak böl (B)'],
             ['slip', 'Slip (Y)', 'Slip Aracı — Klip konumunu değiştirmeden kaynak In/Out kaydır (Y)'],
+            ['slide', 'Slide (U)', 'Slide Aracı — Seçili klibi komşu klipler arasında kaydır (U)'],
             ['roll', 'Roll (N)', 'Roll Edit — Bitişik iki klibin kesişim sınırını kaydır (N)']
           ] as const
         ).map(([toolId, lbl, ttl]) => (

@@ -3,14 +3,17 @@ import {
   CASE_MARKER_COLOR_META,
   SNAP_THRESHOLD_PX,
   clipEndExact,
+  computeSyncDelta,
   findLaneGapAt,
   findStrictSnap,
   findStrictSnapForSpan,
   formatDb,
+  getEffectiveLinkGroupId,
   isAudioLane,
   isCreditClip,
   isFxLane,
   isLaneAudible,
+  isLaneSyncLocked,
   isVideoLane,
   laneNumber,
   orderLanes,
@@ -38,7 +41,13 @@ import {
 import WaveformCanvas from './WaveformCanvas'
 import { MAX_ZOOM, STEPS } from './timeline/TimelineConstants'
 import { CaseMarkerPopover } from './timeline/CaseMarkerPopover'
-import { TimelineToolbar } from './timeline/TimelineToolbar'
+import { TimelineToolbar, type EditTool } from './timeline/TimelineToolbar'
+import {
+  solveSlideEdit,
+  solveSlipEdit,
+  solveSplitEdgeTrim,
+  type SolverPreviewFrames
+} from '../../../shared/timelineEditSolver'
 
 export default function Timeline({
   clips,
@@ -123,6 +132,11 @@ export default function Timeline({
   onBeginTransaction,
   onCommitTransaction,
   onAbortTransaction,
+  editTool: controlledEditTool,
+  onEditToolChange,
+  onToggleSyncLock,
+  onReplaceClips,
+  onTwoUpPreviewChange,
   height = 284
 }: {
   clips: TimelineClip[]
@@ -207,6 +221,11 @@ export default function Timeline({
   onBeginTransaction?: (label: string) => void
   onCommitTransaction?: () => void
   onAbortTransaction?: () => void
+  editTool?: EditTool
+  onEditToolChange?: (t: EditTool) => void
+  onToggleSyncLock?: (lane: LaneId) => void
+  onReplaceClips?: (nextClips: TimelineClip[]) => void
+  onTwoUpPreviewChange?: (preview: SolverPreviewFrames | null) => void
   height?: number
 }) {
   const area = useRef<HTMLDivElement>(null)
@@ -219,7 +238,17 @@ export default function Timeline({
   const [width, setWidth] = useState(800)
   const [zoom, setZoom] = useState(1)
   const [snap, setSnap] = useState(true)
-  const [editTool, setEditTool] = useState<'select' | 'razor' | 'slip' | 'roll'>('select')
+  const [internalEditTool, setInternalEditTool] = useState<EditTool>('select')
+  const editTool = controlledEditTool ?? internalEditTool
+  const setEditTool = (next: EditTool) => {
+    setInternalEditTool(next)
+    onEditToolChange?.(next)
+  }
+  const [dragSolverHud, setDragSolverHud] = useState<{
+    clipId: string
+    deltaFrames: number
+    hitLimit: 'start' | 'end' | null
+  } | null>(null)
   const [showGuide, setShowGuide] = useState(false)
   const [selectedKeyframeId, setSelectedKeyframeId] = useState<string | null>(null)
   const [snapGuideTime, setSnapGuideTime] = useState<number | null>(null)
@@ -644,6 +673,12 @@ export default function Timeline({
       return bestLane
     }
 
+    const initialClipsSnapshot = clipsRef.current.map((c) => ({ ...c }))
+    const mediaDurationsMap: Record<string, number> = {}
+    mediaMap.forEach((m, id) => {
+      if (m.duration > 0) mediaDurationsMap[id] = m.duration
+    })
+
     const startY = e.clientY
     let moved = false
     let activeLane: LaneId = clip.lane
@@ -657,27 +692,83 @@ export default function Timeline({
       if (!moved && Math.abs(dx) < 3 && (mode !== 'move' || Math.abs(dy) < 6)) return
       if (!moved) {
         onBeginTransaction?.(
-          mode === 'move' ? 'Klip Taşıma' : mode === 'trim-left' ? 'Klip Başlangıç Kırpma' : 'Klip Bitiş Kırpma'
+          mode === 'move'
+            ? editTool === 'slip'
+              ? 'Slip Kurgu (Y)'
+              : editTool === 'slide'
+                ? 'Slide Kurgu (U)'
+                : 'Klip Taşıma'
+            : ev.altKey
+              ? 'J/L-Cut Ayrık Kırpma'
+              : mode === 'trim-left'
+                ? 'Klip Başlangıç Kırpma'
+                : 'Klip Bitiş Kırpma'
         )
       }
       moved = true
       const deltaSec = dx / Math.max(1, pps)
 
-      // SLIP ARACI (Slip Tool): Klibin timeline üzerindeki yerini ve süresini değiştirmeden kaynak giriş/çıkış (in) noktasını kaydırır
-      if (mode === 'move' && editTool === 'slip') {
+      // SLIP ARACI (Y): saf çözücü + 2-Up önizleme + handle limit göstergesi
+      if (mode === 'move' && editTool === 'slip' && onReplaceClips) {
         if (isUnbounded) return
-        const maxSlipIn = Math.max(0, mediaDur - initDur * spd)
-        const nextIn = round3(Math.max(0, Math.min(maxSlipIn, initIn - deltaSec * spd)))
-        const inDelta = round3(nextIn - initIn)
-        const updates = groupInitialClips.map((g) => ({
-          id: g.id,
-          patch: { in: round3(Math.max(0, g.initIn + inDelta)) }
-        }))
-        if (onBatchUpdateClips && updates.length > 1) {
-          onBatchUpdateClips(updates)
-        } else {
-          onUpdateClip(clip.id, { in: nextIn })
-        }
+        const res = solveSlipEdit({
+          clips: initialClipsSnapshot,
+          lanes,
+          clipId: clip.id,
+          deltaSec,
+          mediaDurations: mediaDurationsMap,
+          bypassLink: ev.altKey,
+          fps: fpsRef.current
+        })
+        onReplaceClips(res.clips)
+        onTwoUpPreviewChange?.(res.previewFrames)
+        setDragSolverHud({
+          clipId: clip.id,
+          deltaFrames: Math.round(res.appliedDelta * fpsRef.current),
+          hitLimit: res.hitHandleLimit
+        })
+        return
+      }
+
+      // SLIDE ARACI (U): saf çözücü + 2-Up önizleme + 4 sınır koruması
+      if (mode === 'move' && editTool === 'slide' && onReplaceClips) {
+        const res = solveSlideEdit({
+          clips: initialClipsSnapshot,
+          lanes,
+          clipId: clip.id,
+          deltaSec,
+          mediaDurations: mediaDurationsMap,
+          fps: fpsRef.current
+        })
+        onReplaceClips(res.clips)
+        onTwoUpPreviewChange?.(res.previewFrames)
+        setDragSolverHud({
+          clipId: clip.id,
+          deltaFrames: Math.round(res.appliedDelta * fpsRef.current),
+          hitLimit: res.hitHandleLimit
+        })
+        return
+      }
+
+      // J-CUT / L-CUT (Alt basılıyken ayrık kenar kırpma + komşu ses paylaşımı + crossfade)
+      if ((mode === 'trim-left' || mode === 'trim-right') && ev.altKey && onReplaceClips) {
+        const res = solveSplitEdgeTrim({
+          clips: initialClipsSnapshot,
+          lanes,
+          clipId: clip.id,
+          edge: mode === 'trim-left' ? 'left' : 'right',
+          deltaSec,
+          mediaDurations: mediaDurationsMap,
+          bypassLink: true,
+          crossfadeFrames: 5,
+          fps: fpsRef.current
+        })
+        onReplaceClips(res.clips)
+        setDragSolverHud({
+          clipId: clip.id,
+          deltaFrames: Math.round(res.appliedDelta * fpsRef.current),
+          hitLimit: res.hitHandleLimit
+        })
         return
       }
 
@@ -946,6 +1037,8 @@ export default function Timeline({
       setDraggingMode(null)
       setDropTargetLane(null)
       setSnapGuideTime(null)
+      setDragSolverHud(null)
+      onTwoUpPreviewChange?.(null)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
@@ -1422,6 +1515,21 @@ export default function Timeline({
                       L
                     </button>
                   )}
+                  {onToggleSyncLock && (
+                    <button
+                      type="button"
+                      data-testid={`synclock-${lane}`}
+                      onClick={() => onToggleSyncLock(lane)}
+                      title={`${lane} Sync-Lock (Ripple Delete ile birlikte kaydır)`}
+                      className={`h-5 rounded px-1 font-mono text-[8px] font-bold transition ${
+                        isLaneSyncLocked(lanes, lane)
+                          ? 'bg-cyan-400/20 text-cyan-300 ring-1 ring-cyan-400/40'
+                          : 'border border-[#71717A]/25 bg-white/5 text-[#71717A] hover:text-white'
+                      }`}
+                    >
+                      SYNC
+                    </button>
+                  )}
                   {onToggleHideLane && (
                     <button
                       type="button"
@@ -1826,23 +1934,39 @@ export default function Timeline({
                           isVideo || isCredit ? 'timeline-clip-video' : 'timeline-clip-audio'
                         } ${isSelected ? 'z-10' : ''}`}
                       >
-                        {/* Sol & Sağ Kenar Kırpma (Edge Trim) Tutamaçları */}
+                        {/* Sol & Sağ Kenar Kırpma (Edge Trim) Tutamaçları + Handle Limit Kırmızı Parlama */}
                         <div
                           data-testid={`trim-left-${c.id}`}
                           onPointerDown={(e) => startClipDrag(e, c, 'trim-left')}
-                          title="Sol kenardan kırp (Trim In)"
-                          className="group/trimL absolute bottom-0 left-0 top-0 z-30 flex w-2.5 cursor-ew-resize items-center justify-center bg-transparent transition-colors hover:bg-[var(--accent)]/35"
+                          title="Sol kenardan kırp (Trim In · Alt+Sürükle: J/L-Cut)"
+                          className={`group/trimL absolute bottom-0 left-0 top-0 z-30 flex w-2.5 cursor-ew-resize items-center justify-center transition-colors ${
+                            dragSolverHud?.clipId === c.id && dragSolverHud.hitLimit === 'start'
+                              ? 'bg-rose-500/70 shadow-[0_0_12px_rgba(244,63,94,0.9)]'
+                              : 'bg-transparent hover:bg-[var(--accent)]/35'
+                          }`}
                         >
                           <span className="h-4 w-[2px] rounded-full bg-white/0 transition-all duration-150 group-hover/trimL:bg-white/90" />
                         </div>
                         <div
                           data-testid={`trim-right-${c.id}`}
                           onPointerDown={(e) => startClipDrag(e, c, 'trim-right')}
-                          title="Sağ kenardan kırp (Trim Out)"
-                          className="group/trimR absolute bottom-0 right-0 top-0 z-30 flex w-2.5 cursor-ew-resize items-center justify-center bg-transparent transition-colors hover:bg-[var(--accent)]/35"
+                          title="Sağ kenardan kırp (Trim Out · Alt+Sürükle: J/L-Cut)"
+                          className={`group/trimR absolute bottom-0 right-0 top-0 z-30 flex w-2.5 cursor-ew-resize items-center justify-center transition-colors ${
+                            dragSolverHud?.clipId === c.id && dragSolverHud.hitLimit === 'end'
+                              ? 'bg-rose-500/70 shadow-[0_0_12px_rgba(244,63,94,0.9)]'
+                              : 'bg-transparent hover:bg-[var(--accent)]/35'
+                          }`}
                         >
                           <span className="h-4 w-[2px] rounded-full bg-white/0 transition-all duration-150 group-hover/trimR:bg-white/90" />
                         </div>
+
+                        {dragSolverHud?.clipId === c.id && (
+                          <div className="pointer-events-none absolute -top-5 left-1/2 z-40 -translate-x-1/2 whitespace-nowrap rounded bg-[#101216]/95 px-1.5 py-0.5 font-mono text-[9px] font-bold text-[var(--accent)] ring-1 ring-[var(--accent)]/50">
+                            {dragSolverHud.deltaFrames > 0
+                              ? `+${dragSolverHud.deltaFrames}f`
+                              : `${dragSolverHud.deltaFrames}f`}
+                          </div>
+                        )}
 
                         {/* İnce Üst Işık Yansıması */}
                         <div className="pointer-events-none absolute inset-x-0 top-0 z-20 h-px bg-white/[0.08]" />
@@ -1887,18 +2011,26 @@ export default function Timeline({
                                 <span className="truncate text-[10px] font-medium leading-none tracking-[0.01em] text-[color:var(--text-primary)]">
                                   {c.name}
                                 </span>
-                                {c.syncPairId && (() => {
-                                  const partner = clips.find((o) => o.id !== c.id && o.syncPairId === c.syncPairId)
+                                {(c.syncPairId || getEffectiveLinkGroupId(c)) && (() => {
+                                  const lg = getEffectiveLinkGroupId(c)
+                                  const partner = clips.find(
+                                    (o) =>
+                                      o.id !== c.id &&
+                                      ((c.syncPairId && o.syncPairId === c.syncPairId) ||
+                                        (lg && getEffectiveLinkGroupId(o) === lg))
+                                  )
                                   if (!partner) return null
-                                  const diff = round3(c.start - partner.start)
-                                  if (Math.abs(diff) < 0.05) return null
+                                  const { frames } = isAudioLane(c.lane)
+                                    ? computeSyncDelta(partner, c, fps)
+                                    : computeSyncDelta(c, partner, fps)
+                                  if (frames === 0) return null
                                   return (
                                     <span
                                       data-testid={`clip-sync-offset-${c.id}`}
-                                      title="Ayrılmış Video/Ses Senkron Farkı (J-Cut / L-Cut)"
+                                      title="Ayrılmış Video/Ses Senkron Sapması (J-Cut / L-Cut)"
                                       className="shrink-0 rounded bg-amber-400/20 px-1 py-px font-mono text-[7.5px] font-bold text-amber-300"
                                     >
-                                      {diff > 0 ? `+${diff.toFixed(1)}s` : `${diff.toFixed(1)}s`}
+                                      {frames > 0 ? `+${frames}f` : `${frames}f`}
                                     </span>
                                   )
                                 })()}
@@ -2152,18 +2284,26 @@ export default function Timeline({
                                 <span className="truncate text-[9.5px] font-medium leading-none text-[#D8E8F8]/90">
                                   {c.name}
                                 </span>
-                                {c.syncPairId && (() => {
-                                  const partner = clips.find((o) => o.id !== c.id && o.syncPairId === c.syncPairId)
+                                {(c.syncPairId || getEffectiveLinkGroupId(c)) && (() => {
+                                  const lg = getEffectiveLinkGroupId(c)
+                                  const partner = clips.find(
+                                    (o) =>
+                                      o.id !== c.id &&
+                                      ((c.syncPairId && o.syncPairId === c.syncPairId) ||
+                                        (lg && getEffectiveLinkGroupId(o) === lg))
+                                  )
                                   if (!partner) return null
-                                  const diff = round3(c.start - partner.start)
-                                  if (Math.abs(diff) < 0.05) return null
+                                  const { frames } = isAudioLane(c.lane)
+                                    ? computeSyncDelta(partner, c, fps)
+                                    : computeSyncDelta(c, partner, fps)
+                                  if (frames === 0) return null
                                   return (
                                     <span
                                       data-testid={`clip-sync-offset-${c.id}`}
-                                      title="Ayrılmış Video/Ses Senkron Farkı (J-Cut / L-Cut)"
+                                      title="Ayrılmış Video/Ses Senkron Sapması (J-Cut / L-Cut)"
                                       className="shrink-0 rounded bg-amber-400/20 px-1 py-px font-mono text-[7.5px] font-bold text-amber-300"
                                     >
-                                      {diff > 0 ? `+${diff.toFixed(1)}s` : `${diff.toFixed(1)}s`}
+                                      {frames > 0 ? `+${frames}f` : `${frames}f`}
                                     </span>
                                   )
                                 })()}
