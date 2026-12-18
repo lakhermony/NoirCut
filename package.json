@@ -158,6 +158,7 @@
     "electron-updater": "^6.8.11",
     "ffmpeg-static": "^5.3.0",
     "ffprobe-static": "^3.1.0",
+    "immer": "^11.2.15",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

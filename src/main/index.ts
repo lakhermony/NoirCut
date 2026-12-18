@@ -42,6 +42,21 @@ import {
   writeAutosaveSnapshot
 } from './project-backup'
 import {
+  appendRecoveryPatch,
+  checkPendingRecoveries,
+  clearActiveRecoverySessionsSync,
+  clearRecoverySession,
+  initRecoverySession,
+  loadRecoverySession,
+  writeRecoverySnapshot
+} from './recovery-service'
+import type {
+  ProjectDocument,
+  RecoveryAppendPatchRequest,
+  RecoveryInitRequest,
+  RecoveryWriteSnapshotRequest
+} from '../shared/recovery'
+import {
   checkForAppUpdates,
   downloadAppUpdate,
   initAutoUpdater,
@@ -95,6 +110,9 @@ function resolveWindowIcon() {
   return undefined
 }
 
+const dirtyWindows = new Set<number>()
+const forceClosingWindows = new Set<number>()
+
 function createWindow(): BrowserWindow {
   const icon = resolveWindowIcon()
   const win = new BrowserWindow({
@@ -117,6 +135,32 @@ function createWindow(): BrowserWindow {
   })
 
   win.on('ready-to-show', () => win.show())
+
+  win.on('close', (e) => {
+    if (!dirtyWindows.has(win.id) || forceClosingWindows.has(win.id)) {
+      dirtyWindows.delete(win.id)
+      forceClosingWindows.delete(win.id)
+      return
+    }
+    e.preventDefault()
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'question',
+      title: 'Kaydedilmemiş Değişiklikler',
+      message: 'Projede kaydedilmemiş değişiklikler var.',
+      detail: 'Çıkmadan önce değişiklikleri kaydetmek ister misiniz?',
+      buttons: ['Kaydet', 'Kaydetmeden Çık', 'İptal'],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true
+    })
+    if (choice === 0) {
+      win.webContents.send('app:request-save-before-quit')
+    } else if (choice === 1) {
+      forceClosingWindows.add(win.id)
+      dirtyWindows.delete(win.id)
+      win.close()
+    }
+  })
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url)
@@ -503,6 +547,58 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('autosave:dismiss', () => dismissAutosaveRecovery())
 
+  ipcMain.handle('recovery:initSession', (_e, req: RecoveryInitRequest) => initRecoverySession(req))
+  ipcMain.handle('recovery:appendPatch', (_e, req: RecoveryAppendPatchRequest) =>
+    appendRecoveryPatch(req)
+  )
+  ipcMain.handle('recovery:writeSnapshot', (_e, req: RecoveryWriteSnapshotRequest) =>
+    writeRecoverySnapshot(req)
+  )
+  ipcMain.handle('recovery:clearSession', (_e, projectId: string) =>
+    clearRecoverySession(projectId)
+  )
+  ipcMain.handle('recovery:checkPending', () => checkPendingRecoveries())
+  ipcMain.handle('recovery:loadRecovery', (_e, projectId: string) => loadRecoverySession(projectId))
+  ipcMain.handle(
+    'project:hydrate-document',
+    async (_e, args: { doc: ProjectDocument; filePath?: string | null }) => {
+      const proj: NoirCutProject = {
+        version: 1,
+        schemaVersion: args.doc.schemaVersion ?? 1,
+        savedAt: new Date().toISOString(),
+        activeMediaId: args.doc.activeMediaId,
+        mediaRefs: args.doc.mediaRefs,
+        clips: args.doc.clips,
+        effectClips: args.doc.effectClips,
+        lanes: args.doc.lanes,
+        customLuts: args.doc.customLuts,
+        draftCredit: args.doc.draftCredit,
+        fallbackGrade: args.doc.fallbackGrade,
+        exportSettings: args.doc.exportSettings,
+        markers: args.doc.markers,
+        stills: args.doc.stills,
+        autoDucking: args.doc.autoDucking,
+        subtitles: args.doc.subtitles,
+        subtitleStyle: args.doc.subtitleStyle,
+        masterGainDb: args.doc.masterGainDb
+      }
+      return await hydrateProject(proj, args.filePath ?? undefined)
+    }
+  )
+  ipcMain.on('project:set-dirty', (e, dirty: boolean) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    if (!win) return
+    if (dirty) dirtyWindows.add(win.id)
+    else dirtyWindows.delete(win.id)
+  })
+  ipcMain.on('project:confirm-quit-saved', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    if (!win) return
+    dirtyWindows.delete(win.id)
+    forceClosingWindows.add(win.id)
+    win.close()
+  })
+
   ipcMain.handle('app:version', () => app.getVersion())
   ipcMain.handle('app:licenses', async () => {
     const baseDir = app.isPackaged ? process.resourcesPath : app.getAppPath()
@@ -552,6 +648,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   markCleanExitSync()
+  clearActiveRecoverySessionsSync()
 })
 
 app.on('window-all-closed', () => {

@@ -27,7 +27,10 @@ export default function CreditOverlay({
   onSelect,
   onUpdatePosition,
   onUpdateFontSize,
-  onDoubleClickEdit
+  onDoubleClickEdit,
+  onBeginTransaction,
+  onCommitTransaction,
+  onAbortTransaction
 }: {
   credit: CreditConfig
   localTime: number
@@ -42,6 +45,9 @@ export default function CreditOverlay({
   onUpdatePosition?: (x: number, y: number) => void
   onUpdateFontSize?: (fontSize: number) => void
   onDoubleClickEdit?: () => void
+  onBeginTransaction?: (label: string) => void
+  onCommitTransaction?: () => void
+  onAbortTransaction?: () => void
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const boxRef = useRef<HTMLDivElement | null>(null)
@@ -186,6 +192,7 @@ export default function CreditOverlay({
     const startX = pos.x
     const startY = pos.y
     setDragging(true)
+    onBeginTransaction?.('Metin Konumlandırma')
 
     const onMove = (ev: PointerEvent) => {
       const dxNorm = (ev.clientX - startClientX) / rect.width
@@ -208,15 +215,37 @@ export default function CreditOverlay({
       onUpdatePosition(nx, ny)
     }
 
-    const onUp = () => {
+    const cleanup = () => {
       setDragging(false)
       setSnapGuides({ x: false, y: false })
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('blur', onAbort)
+    }
+
+    const onAbort = () => {
+      onAbortTransaction?.()
+      cleanup()
+    }
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        onAbort()
+      }
+    }
+
+    const onUp = () => {
+      onCommitTransaction?.()
+      cleanup()
     }
 
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('blur', onAbort)
   }
 
   const handleCornerPointerDown = (e: React.PointerEvent<HTMLSpanElement>) => {
@@ -232,6 +261,7 @@ export default function CreditOverlay({
     const startDist = Math.max(12, Math.hypot(e.clientX - cx, e.clientY - cy))
     const startFontSize = Math.max(12, Math.min(180, credit.fontSize || 40))
     setResizing(true)
+    onBeginTransaction?.('Metin Boyutlandırma')
 
     const onMove = (ev: PointerEvent) => {
       const dist = Math.max(8, Math.hypot(ev.clientX - cx, ev.clientY - cy))
@@ -240,14 +270,36 @@ export default function CreditOverlay({
       onUpdateFontSize(nextSize)
     }
 
-    const onUp = () => {
+    const cleanup = () => {
       setResizing(false)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('blur', onAbort)
+    }
+
+    const onAbort = () => {
+      onAbortTransaction?.()
+      cleanup()
+    }
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        onAbort()
+      }
+    }
+
+    const onUp = () => {
+      onCommitTransaction?.()
+      cleanup()
     }
 
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('blur', onAbort)
   }
 
   return (

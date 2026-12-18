@@ -1,6 +1,14 @@
 /** Main <-> Renderer arasında paylaşılan tipler */
 import type { Lut3D } from './lut'
 import type { NoirCutProject } from './project'
+import type {
+  PendingRecoverySession,
+  ProjectDocument,
+  RecoveryAppendPatchRequest,
+  RecoveryInitRequest,
+  RecoveryLoadResult,
+  RecoveryWriteSnapshotRequest
+} from './recovery'
 import type { ExportRequest, LaneMap, NoirSoundscapeId, SubtitleSegment, TimelineClip } from './timeline'
 
 export type VideoEncoderId =
@@ -366,4 +374,18 @@ export interface NoirCutApi {
   asrGenerateSubtitles?: (req: AsrGenerateRequest) => Promise<AsrGenerateResult>
   asrCancel?: () => Promise<boolean>
   asrOnProgress?: (cb: (progress: AsrProgress) => void) => () => void
+  /** Crash Recovery (WAL Journal + Snapshot + Session Lock) API'si */
+  recoveryInitSession?: (req: RecoveryInitRequest) => Promise<{ ok: boolean }>
+  recoveryAppendPatch?: (req: RecoveryAppendPatchRequest) => Promise<{ ok: boolean }>
+  recoveryWriteSnapshot?: (req: RecoveryWriteSnapshotRequest) => Promise<{ ok: boolean }>
+  recoveryClearSession?: (projectId: string) => Promise<{ ok: boolean }>
+  recoveryCheckPending?: () => Promise<PendingRecoverySession[]>
+  recoveryLoadRecovery?: (projectId: string) => Promise<RecoveryLoadResult>
+  projectHydrateDocument?: (
+    doc: ProjectDocument,
+    filePath?: string | null
+  ) => Promise<ProjectLoadResult>
+  projectSetDirty?: (dirty: boolean) => void
+  onAppRequestSaveBeforeQuit?: (cb: () => void) => () => void
+  projectConfirmQuitSaved?: () => void
 }

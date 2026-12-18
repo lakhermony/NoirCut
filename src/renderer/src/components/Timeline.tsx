@@ -120,6 +120,9 @@ export default function Timeline({
   onGroupSelected,
   onLinkSelected,
   onNestSelected,
+  onBeginTransaction,
+  onCommitTransaction,
+  onAbortTransaction,
   height = 284
 }: {
   clips: TimelineClip[]
@@ -201,6 +204,9 @@ export default function Timeline({
   onGroupSelected?: () => void
   onLinkSelected?: () => void
   onNestSelected?: () => void
+  onBeginTransaction?: (label: string) => void
+  onCommitTransaction?: () => void
+  onAbortTransaction?: () => void
   height?: number
 }) {
   const area = useRef<HTMLDivElement>(null)
@@ -649,6 +655,11 @@ export default function Timeline({
       const dx = ev.clientX - startX
       const dy = ev.clientY - startY
       if (!moved && Math.abs(dx) < 3 && (mode !== 'move' || Math.abs(dy) < 6)) return
+      if (!moved) {
+        onBeginTransaction?.(
+          mode === 'move' ? 'Klip Taşıma' : mode === 'trim-left' ? 'Klip Başlangıç Kırpma' : 'Klip Bitiş Kırpma'
+        )
+      }
       moved = true
       const deltaSec = dx / Math.max(1, pps)
 
@@ -929,10 +940,7 @@ export default function Timeline({
       })
     }
 
-    const onUp = () => {
-      if (!moved && isAlreadyInMultiSelect) {
-        onSelectClip(clip.id)
-      }
+    const cleanupDrag = () => {
       setDraggingClipId(null)
       setDraggingGroupIds(new Set())
       setDraggingMode(null)
@@ -941,11 +949,36 @@ export default function Timeline({
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
+      window.removeEventListener('keydown', onDragKeyDown, true)
+      window.removeEventListener('blur', onDragAbort)
+    }
+
+    const onDragAbort = () => {
+      if (moved) onAbortTransaction?.()
+      cleanupDrag()
+    }
+
+    const onDragKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        onDragAbort()
+      }
+    }
+
+    const onUp = () => {
+      if (!moved && isAlreadyInMultiSelect) {
+        onSelectClip(clip.id)
+      }
+      if (moved) onCommitTransaction?.()
+      cleanupDrag()
     }
 
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
+    window.addEventListener('keydown', onDragKeyDown, true)
+    window.addEventListener('blur', onDragAbort)
   }
 
   const startEffectClipDrag = (
@@ -1049,8 +1082,13 @@ export default function Timeline({
       })
     }
 
+    onBeginTransaction?.(
+      mode === 'move' ? 'Efekt Bloğu Taşıma' : 'Efekt Bloğu Süre Ayarı'
+    )
+
     const onUp = () => {
       setSnapGuideTime(null)
+      onCommitTransaction?.()
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)

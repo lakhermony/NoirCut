@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 26
+const TOTAL_SUITES = 28
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -36,6 +36,7 @@ function probeJson(filePath) {
 async function runAllTests() {
   mkdirSync(COMPILED_DIR, { recursive: true })
   mkdirSync(MEDIA_DIR, { recursive: true })
+  symlinkSync(join(ROOT, 'node_modules'), join(TEMP_ROOT, 'node_modules'), 'dir')
 
   try {
     // 0. Compile shared TypeScript modules to temp directory
@@ -56,6 +57,9 @@ async function runAllTests() {
         join(ROOT, 'src/shared/motion-track.ts'),
         join(ROOT, 'src/shared/credits.ts'),
         join(ROOT, 'src/shared/subtitles.ts'),
+        join(ROOT, 'src/shared/recovery.ts'),
+        join(ROOT, 'src/shared/history-core.ts'),
+        join(ROOT, 'src/main/recovery-service.ts'),
         join(ROOT, 'src/main/transcribe/transcribe-service.ts'),
         join(ROOT, 'src/main/asr/asr-parser.ts'),
         join(ROOT, 'src/main/export/vaapi-device.ts'),
@@ -1518,6 +1522,162 @@ async function runAllTests() {
     assert.equal(boxB.y, 0.81)
     assert.equal(boxB.textAlign, 'right')
     console.log(`[PASS] 26/${TOTAL_SUITES} Serbest 2B Metin Konumlandırma (Normalize X/Y, Sınır Koruması & Fallback)`)
+
+    // -------------------------------------------------------------------------
+    // 27) Immer Patch History, Transaction (Ctrl+Z / Escape) & isDirty Takibi
+    // -------------------------------------------------------------------------
+    const {
+      abortHistoryTransaction,
+      beginHistoryTransaction,
+      commitHistoryStep,
+      commitHistoryTransaction,
+      createDefaultProjectDocument,
+      createHistoryCoreState,
+      isHistoryDirty,
+      markHistorySaved,
+      redoHistory,
+      undoHistory,
+      updateHistoryTransaction
+    } = require(join(COMPILED_DIR, 'shared/history-core.js'))
+
+    let hState = createHistoryCoreState(createDefaultProjectDocument(), true)
+    assert.equal(isHistoryDirty(hState), false)
+
+    // Slider / klip sürükleme transaction'ı: 5 güncelleme -> tek geçmiş adımı
+    hState = beginHistoryTransaction(hState, 'Renk Slider')
+    for (let i = 1; i <= 5; i++) {
+      hState = updateHistoryTransaction(hState, (draft) => {
+        draft.fallbackGrade.exposure = i * 0.1
+      })
+    }
+    const txRes = commitHistoryTransaction(hState)
+    hState = txRes.state
+    assert.equal(hState.past.length, 1)
+    assert.equal(hState.present.fallbackGrade.exposure, 0.5)
+    assert.equal(isHistoryDirty(hState), true)
+
+    // Tek Ctrl+Z tüm sürüklemeyi geri almalı
+    hState = undoHistory(hState).state
+    assert.equal(hState.present.fallbackGrade.exposure, 0)
+    assert.equal(isHistoryDirty(hState), false)
+
+    // Escape ile transaction iptali: başlangıç durumuna sessizce dönmeli ve past'a yazmamalı
+    hState = beginHistoryTransaction(hState, 'İptal Edilecek Sürükleme')
+    hState = updateHistoryTransaction(hState, (draft) => {
+      draft.masterGainDb = -9
+    })
+    assert.equal(hState.present.masterGainDb, -9)
+    hState = abortHistoryTransaction(hState)
+    assert.equal(hState.present.masterGainDb, 0)
+    assert.equal(hState.past.length, 0)
+
+    // Kayıt sonrası 3 düzenleme yapıp 3 kez Ctrl+Z basıldığında isDirty === false olmalı
+    hState = markHistorySaved(hState)
+    assert.equal(isHistoryDirty(hState), false)
+    hState = commitHistoryStep(hState, 'Düzenleme 1', (d) => { d.masterGainDb = 1 }).state
+    hState = commitHistoryStep(hState, 'Düzenleme 2', (d) => { d.masterGainDb = 2 }).state
+    hState = commitHistoryStep(hState, 'Düzenleme 3', (d) => { d.masterGainDb = 3 }).state
+    assert.equal(isHistoryDirty(hState), true)
+    assert.equal(hState.past.length, 3)
+
+    hState = undoHistory(hState).state
+    hState = undoHistory(hState).state
+    hState = undoHistory(hState).state
+    assert.equal(hState.present.masterGainDb, 0)
+    assert.equal(isHistoryDirty(hState), false)
+
+    // Redo doğrulaması
+    hState = redoHistory(hState).state
+    assert.equal(hState.present.masterGainDb, 1)
+    assert.equal(isHistoryDirty(hState), true)
+    console.log(`[PASS] 27/${TOTAL_SUITES} Immer Patch History, Transaction (Ctrl+Z / Escape) & isDirty Takibi`)
+
+    // -------------------------------------------------------------------------
+    // 28) Çökme Kurtarma: Yarım Kalmış journal.ndjson & Bozuk autosave.json Fallback
+    // -------------------------------------------------------------------------
+    const {
+      appendRecoveryPatch,
+      checkPendingRecoveries,
+      clearRecoverySession,
+      getRecoveryProjectDir,
+      initRecoverySession,
+      loadRecoverySession,
+      writeRecoverySnapshot
+    } = require(join(COMPILED_DIR, 'main/recovery-service.js'))
+    const { appendFileSync, writeFileSync: writeSync } = require('fs')
+
+    const recBaseDir = join(TEMP_ROOT, 'recovery-test')
+    const testProjId = 'crash-proj-1'
+    let docForRec = createDefaultProjectDocument()
+    docForRec = commitHistoryStep(createHistoryCoreState(docForRec, true), 'Başlangıç', (d) => {
+      d.masterGainDb = -3
+    }).state.present
+
+    await initRecoverySession(
+      {
+        projectId: testProjId,
+        projectName: 'Kısa Film',
+        projectPath: null,
+        document: docForRec
+      },
+      recBaseDir
+    )
+    // İlk sağlam snapshot'ı yaz
+    await writeRecoverySnapshot({ projectId: testProjId, document: docForRec }, recBaseDir)
+    // İkinci snapshot yazarak birincisinin autosave.prev.json'a yedeklenmesini sağla
+    const docSnap2 = { ...docForRec, masterGainDb: -1 }
+    await writeRecoverySnapshot({ projectId: testProjId, document: docSnap2 }, recBaseDir)
+
+    // WAL journal'a 2 geçerli patch ve 1 yarım kalmış (bozuk) son satır ekle
+    let sWal = createHistoryCoreState(docSnap2, true)
+    const e1 = commitHistoryStep(sWal, 'Kazanç +2', (d) => { d.masterGainDb = 2 })
+    sWal = e1.state
+    const e2 = commitHistoryStep(sWal, 'AutoDucking Aç', (d) => { d.autoDucking = true })
+    sWal = e2.state
+    await appendRecoveryPatch(
+      {
+        projectId: testProjId,
+        entries: [
+          { revisionId: e1.entry.revisionId, label: e1.entry.label, timestamp: e1.entry.timestamp, patches: e1.entry.patches },
+          { revisionId: e2.entry.revisionId, label: e2.entry.label, timestamp: e2.entry.timestamp, patches: e2.entry.patches }
+        ]
+      },
+      recBaseDir
+    )
+
+    const projDir = getRecoveryProjectDir(testProjId, recBaseDir)
+    // Yarım kalmış son satır (çökme simülasyonu)
+    appendFileSync(join(projDir, 'journal.ndjson'), '{"revisionId":99,"patches":[{"op":"repl', 'utf-8')
+    // Ölü PID kilidi yaz (99999999 süreç yok)
+    writeSync(
+      join(projDir, 'session.lock'),
+      JSON.stringify({ pid: 99999999, projectId: testProjId, projectName: 'Kısa Film', projectPath: null, openedAt: new Date().toISOString() }),
+      'utf-8'
+    )
+
+    const pendingList = await checkPendingRecoveries(recBaseDir)
+    assert.equal(pendingList.length, 1)
+    assert.equal(pendingList[0].appliedJournalCount, 2)
+
+    // Yarım kalmış son satıra rağmen replay çökmeden tamamlanmalı
+    const recOk = await loadRecoverySession(testProjId, recBaseDir)
+    assert.equal(recOk.ok, true)
+    assert.equal(recOk.snapshotSource, 'autosave')
+    assert.equal(recOk.appliedJournalCount, 2)
+    assert.equal(recOk.document.masterGainDb, 2)
+    assert.equal(recOk.document.autoDucking, true)
+
+    // Bozuk autosave.json durumunda autosave.prev.json yedeğine düşülmeli
+    writeSync(join(projDir, 'autosave.json'), '{CORRUPTED_JSON_CRASH', 'utf-8')
+    const recFallback = await loadRecoverySession(testProjId, recBaseDir)
+    assert.equal(recFallback.ok, true)
+    assert.equal(recFallback.snapshotSource, 'backup')
+    assert.equal(recFallback.appliedJournalCount, 2)
+    assert.equal(recFallback.document.masterGainDb, 2)
+    assert.equal(recFallback.document.autoDucking, true)
+
+    await clearRecoverySession(testProjId, recBaseDir)
+    console.log(`[PASS] 28/${TOTAL_SUITES} Çökme Kurtarma (Yarım WAL Journal Replay & Bozuk Snapshot Yedeği)`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

@@ -22,6 +22,7 @@ export interface ProjectMediaRef {
 
 export interface NoirCutProject {
   version: 1
+  schemaVersion?: number
   savedAt: string
   activeMediaId: string | null
   mediaRefs: ProjectMediaRef[]

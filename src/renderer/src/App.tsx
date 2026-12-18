@@ -57,7 +57,15 @@ import {
   type SubtitleStyleConfig,
   type TimelineClip
 } from '../../shared/timeline'
+import { createDefaultProjectDocument } from '../../shared/history-core'
 import type { NoirCutProject } from '../../shared/project'
+import {
+  CURRENT_PROJECT_SCHEMA_VERSION,
+  type HistoryEntry as PatchHistoryEntry,
+  type PendingRecoverySession,
+  type ProjectDocument,
+  type RecoveryJournalLine
+} from '../../shared/recovery'
 import type {
   AutosaveStatus,
   EngineInfo,
@@ -108,10 +116,11 @@ import {
   cloneClipList,
   cloneLaneMap,
   cloneMarkerList,
-  getInitialTheme,
-  type HistoryEntry
+  getInitialTheme
 } from './lib/app-helpers'
 import { usePanelResizers } from './hooks/usePanelResizers'
+import { useHistoryStore } from './store/historyStore'
+import RecoveryModal from './components/RecoveryModal'
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('CUT')
@@ -136,27 +145,112 @@ export default function App() {
       // ignore storage errors
     }
   }, [theme])
-  const [fallbackGrade, setFallbackGrade] = useState<ColorGrade>(defaultColorGrade)
-  const [customLuts, setCustomLuts] = useState<Record<string, Lut3D>>({})
-  const [draftCredit, setDraftCredit] = useState<CreditConfig>(() =>
-    defaultCreditConfig('noir-opening')
+  const projectIdRef = useRef<string>(
+    `proj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
   )
+  const projectPathRef = useRef<string | null>(null)
+  const [projectName, setProjectName] = useState('Adsız Proje')
+  const [pendingRecovery, setPendingRecovery] = useState<PendingRecoverySession | null>(null)
+  const [recoveryBusy, setRecoveryBusy] = useState(false)
+  const pendingJournalRef = useRef<RecoveryJournalLine[]>([])
+  const patchesSinceSnapshotRef = useRef(0)
+  const journalFlushTimerRef = useRef<number | null>(null)
+  const recoverySessionReadyRef = useRef(false)
+
+  const flushJournalQueue = useCallback(async () => {
+    if (journalFlushTimerRef.current !== null) {
+      window.clearTimeout(journalFlushTimerRef.current)
+      journalFlushTimerRef.current = null
+    }
+    const batch = pendingJournalRef.current
+    if (batch.length === 0) return
+    pendingJournalRef.current = []
+    try {
+      await window.noircut?.recoveryAppendPatch?.({
+        projectId: projectIdRef.current,
+        entries: batch
+      })
+    } catch {
+      // Kurtarma günlüğü yazılamazsa bir sonraki flush'ta tekrar dener
+      pendingJournalRef.current = [...batch, ...pendingJournalRef.current]
+    }
+  }, [])
+
+  const onCommitPatchEntry = useCallback(
+    (entry: PatchHistoryEntry) => {
+      pendingJournalRef.current.push({
+        revisionId: entry.revisionId,
+        label: entry.label,
+        timestamp: entry.timestamp,
+        patches: entry.patches
+      })
+      patchesSinceSnapshotRef.current += 1
+      if (journalFlushTimerRef.current !== null) {
+        window.clearTimeout(journalFlushTimerRef.current)
+      }
+      journalFlushTimerRef.current = window.setTimeout(() => {
+        void flushJournalQueue()
+      }, 1000)
+    },
+    [flushJournalQueue]
+  )
+
+  const history = useHistoryStore(onCommitPatchEntry)
+  const {
+    clips,
+    effectClips,
+    lanes,
+    customLuts,
+    draftCredit,
+    fallbackGrade,
+    exportSettings,
+    markers,
+    stills,
+    autoDucking,
+    subtitles,
+    subtitleStyle,
+    masterGainDb
+  } = history.doc
+
+  const pendingHistoryLabelRef = useRef<string | null>(null)
+  const makeDocSetter = useCallback(
+    <K extends keyof ProjectDocument>(field: K, defaultLabel: string) =>
+      (valueOrFn: ProjectDocument[K] | ((prev: ProjectDocument[K]) => ProjectDocument[K])) => {
+        const label = pendingHistoryLabelRef.current ?? defaultLabel
+        pendingHistoryLabelRef.current = null
+        history.commit(label, (draft) => {
+          const cur = draft[field] as ProjectDocument[K]
+          const next =
+            typeof valueOrFn === 'function'
+              ? (valueOrFn as (prev: ProjectDocument[K]) => ProjectDocument[K])(cur)
+              : valueOrFn
+          ;(draft as Record<string, unknown>)[field] = next
+        })
+      },
+    [history.commit]
+  )
+
+  const setFallbackGrade = useMemo(() => makeDocSetter('fallbackGrade', 'Renk Düzenleme'), [makeDocSetter])
+  const setCustomLuts = useMemo(() => makeDocSetter('customLuts', 'LUT Ekle/Güncelle'), [makeDocSetter])
+  const setDraftCredit = useMemo(() => makeDocSetter('draftCredit', 'Jenerik/Metin Düzenleme'), [makeDocSetter])
+  const setClips = useMemo(() => makeDocSetter('clips', 'Timeline Düzenleme'), [makeDocSetter])
+  const setLanes = useMemo(() => makeDocSetter('lanes', 'Kanal Düzenleme'), [makeDocSetter])
+  const setMarkers = useMemo(() => makeDocSetter('markers', 'İşaretçi Düzenleme'), [makeDocSetter])
+  const setStills = useMemo(() => makeDocSetter('stills', 'Referans Kare'), [makeDocSetter])
+  const setAutoDucking = useMemo(() => makeDocSetter('autoDucking', 'Auto-Ducking'), [makeDocSetter])
+  const setMasterGainDb = useMemo(() => makeDocSetter('masterGainDb', 'Master Ses Seviyesi'), [makeDocSetter])
+  const setSubtitles = useMemo(() => makeDocSetter('subtitles', 'Altyazı Düzenleme'), [makeDocSetter])
+  const setSubtitleStyle = useMemo(() => makeDocSetter('subtitleStyle', 'Altyazı Stili'), [makeDocSetter])
+  const setEffectClips = useMemo(() => makeDocSetter('effectClips', 'Efekt Bloğu Düzenleme'), [makeDocSetter])
+  const setExportSettings = useMemo(() => makeDocSetter('exportSettings', 'Export Ayarları'), [makeDocSetter])
+
   const [engine, setEngine] = useState<EngineInfo | null>(null)
-  const [clips, setClips] = useState<TimelineClip[]>([])
-  const [lanes, setLanes] = useState<LaneMap>(defaultLanes)
-  const [markers, setMarkers] = useState<CaseMarker[]>([])
   const [activeMarkerId, setActiveMarkerId] = useState<string | null>(null)
   const [analyzingMarkers, setAnalyzingMarkers] = useState(false)
-  const [stills, setStills] = useState<GradeStill[]>([])
   const [copiedGrade, setCopiedGrade] = useState<ColorGrade | null>(null)
-  const [autoDucking, setAutoDucking] = useState<boolean>(false)
-  const [masterGainDb, setMasterGainDb] = useState<number>(0)
-  const [subtitles, setSubtitles] = useState<SubtitleSegment[]>([])
-  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyleConfig>(defaultSubtitleStyle)
   const [proxyPlaybackMode, setProxyPlaybackMode] = useState<ProxyPlaybackMode>('auto')
   const [proxyScale, setProxyScale] = useState<ProxyResolutionScale>('1/2')
   const [selectedClipIds, setSelectedClipIds] = useState<string[]>([])
-  const [effectClips, setEffectClips] = useState<EffectClip[]>([])
   const [selectedEffectClipId, setSelectedEffectClipId] = useState<string | null>(null)
   const [selectedTransitionClipId, setSelectedTransitionClipId] = useState<string | null>(null)
   const [focusedEffectId, setFocusedEffectId] = useState<string | null>(null)
@@ -190,12 +284,8 @@ export default function App() {
 
   const [inPoint, setInPoint] = useState<number | null>(null)
   const [outPoint, setOutPoint] = useState<number | null>(null)
-  const [undoStack, setUndoStack] = useState<HistoryEntry[]>([])
-  const [redoStack, setRedoStack] = useState<HistoryEntry[]>([])
-  const lastHistoryMetaRef = useRef<{ key: string; at: number }>({ key: '', at: 0 })
   const [exportOpen, setExportOpen] = useState(false)
   const [aboutOpen, setAboutOpen] = useState(false)
-  const [exportSettings, setExportSettings] = useState<ExportSettings>(defaultExportSettings)
   const [exporting, setExporting] = useState(false)
   const [exportProgress, setExportProgress] = useState(0)
   const [exportResultPath, setExportResultPath] = useState<string | null>(null)
@@ -403,33 +493,13 @@ export default function App() {
     outPoint
   }
 
-  const recordHistory = useCallback((label: string, coalesceKey?: string) => {
-    const now = performance.now()
-    if (
-      coalesceKey &&
-      lastHistoryMetaRef.current.key === coalesceKey &&
-      now - lastHistoryMetaRef.current.at < 1200
-    ) {
-      lastHistoryMetaRef.current.at = now
-      return
-    }
-    lastHistoryMetaRef.current = { key: coalesceKey ?? '', at: now }
-    const snap = stateSnapshotRef.current
-    const entry: HistoryEntry = {
-      clips: cloneClipList(snap.clips),
-      fallbackGrade: cloneColorGrade(snap.fallbackGrade),
-      lanes: cloneLaneMap(snap.lanes),
-      markers: cloneMarkerList(snap.markers),
-      autoDucking: snap.autoDucking,
-      selectedClipId: snap.selectedClipId,
-      selectedClipIds: [...snap.selectedClipIds],
-      inPoint: snap.inPoint,
-      outPoint: snap.outPoint,
-      label
-    }
-    setUndoStack((prev) => [...prev.slice(-49), entry])
-    setRedoStack([])
-  }, [])
+  const recordHistory = useCallback(
+    (label: string, _coalesceKey?: string) => {
+      if (history.docRef.current.transaction) return
+      pendingHistoryLabelRef.current = label
+    },
+    [history.docRef]
+  )
 
   const updateActiveGrade = useCallback(
     (next: ColorGrade) => {
@@ -1664,75 +1734,21 @@ export default function App() {
     setSelectedClipId(id)
   }, [activeCredit, player.timeRef])
 
-  // Geri Al (Undo - Ctrl+Z)
+  // Geri Al (Undo - Ctrl+Z) — yalnızca kalıcı doküman durumunu geri alır (seçim/playhead/zoom korunur)
   const handleUndo = useCallback(() => {
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev
-      const last = prev[prev.length - 1]
-      const snap = stateSnapshotRef.current
-      const currentEntry: HistoryEntry = {
-        clips: cloneClipList(snap.clips),
-        fallbackGrade: cloneColorGrade(snap.fallbackGrade),
-        lanes: cloneLaneMap(snap.lanes),
-        markers: cloneMarkerList(snap.markers),
-        autoDucking: snap.autoDucking,
-        selectedClipId: snap.selectedClipId,
-        selectedClipIds: [...snap.selectedClipIds],
-        inPoint: snap.inPoint,
-        outPoint: snap.outPoint,
-        label: last.label
-      }
-      setRedoStack((r) => [...r, currentEntry])
-      setClips(cloneClipList(last.clips))
-      setFallbackGrade(cloneColorGrade(last.fallbackGrade))
-      setLanes(cloneLaneMap(last.lanes))
-      setMarkers(cloneMarkerList(last.markers))
-      setAutoDucking(last.autoDucking)
-      setSelectedClipIds(
-        last.selectedClipIds ?? (last.selectedClipId ? [last.selectedClipId] : [])
-      )
-      setInPoint(last.inPoint)
-      setOutPoint(last.outPoint)
-      lastHistoryMetaRef.current = { key: '', at: 0 }
-      showToast(`↶ Geri Alındı: ${last.label}`)
-      return prev.slice(0, -1)
-    })
-  }, [showToast])
+    const entry = history.undo()
+    if (entry) {
+      showToast(`↶ Geri Alındı: ${entry.label}`)
+    }
+  }, [history, showToast])
 
   // Yinele (Redo - Ctrl+Shift+Z / Ctrl+Y)
   const handleRedo = useCallback(() => {
-    setRedoStack((prev) => {
-      if (prev.length === 0) return prev
-      const next = prev[prev.length - 1]
-      const snap = stateSnapshotRef.current
-      const currentEntry: HistoryEntry = {
-        clips: cloneClipList(snap.clips),
-        fallbackGrade: cloneColorGrade(snap.fallbackGrade),
-        lanes: cloneLaneMap(snap.lanes),
-        markers: cloneMarkerList(snap.markers),
-        autoDucking: snap.autoDucking,
-        selectedClipId: snap.selectedClipId,
-        selectedClipIds: [...snap.selectedClipIds],
-        inPoint: snap.inPoint,
-        outPoint: snap.outPoint,
-        label: next.label
-      }
-      setUndoStack((u) => [...u, currentEntry])
-      setClips(cloneClipList(next.clips))
-      setFallbackGrade(cloneColorGrade(next.fallbackGrade))
-      setLanes(cloneLaneMap(next.lanes))
-      setMarkers(cloneMarkerList(next.markers))
-      setAutoDucking(next.autoDucking)
-      setSelectedClipIds(
-        next.selectedClipIds ?? (next.selectedClipId ? [next.selectedClipId] : [])
-      )
-      setInPoint(next.inPoint)
-      setOutPoint(next.outPoint)
-      lastHistoryMetaRef.current = { key: '', at: 0 }
-      showToast(`↷ Yinelendi: ${next.label}`)
-      return prev.slice(0, -1)
-    })
-  }, [showToast])
+    const entry = history.redo()
+    if (entry) {
+      showToast(`↷ Yinelendi: ${entry.label}`)
+    }
+  }, [history, showToast])
 
   // NLE Giriş (I) ve Çıkış (O) Noktası İşaretleme
   const handleMarkIn = useCallback(() => {
@@ -2351,13 +2367,25 @@ export default function App() {
     [recordHistory, showToast]
   )
 
+  const buildCurrentDocument = useCallback(
+    (): ProjectDocument => ({
+      ...history.docRef.current.present,
+      schemaVersion: CURRENT_PROJECT_SCHEMA_VERSION,
+      activeMediaId: lib.activeId,
+      mediaRefs: lib.items.map((m) => ({ id: m.id, path: m.path }))
+    }),
+    [history.docRef, lib.activeId, lib.items]
+  )
+
   const buildCurrentProject = useCallback(
     (): NoirCutProject => ({
       version: 1,
+      schemaVersion: CURRENT_PROJECT_SCHEMA_VERSION,
       savedAt: new Date().toISOString(),
       activeMediaId: lib.activeId,
       mediaRefs: lib.items.map((m) => ({ id: m.id, path: m.path })),
       clips,
+      effectClips,
       lanes,
       markers,
       stills,
@@ -2375,6 +2403,7 @@ export default function App() {
       clips,
       customLuts,
       draftCredit,
+      effectClips,
       exportSettings,
       fallbackGrade,
       lanes,
@@ -2388,7 +2417,108 @@ export default function App() {
     ]
   )
 
-  // Arka plan otomatik kayıt (8 saniye debounce)
+  // Kurtarma oturumu başlatma (projeye ilk klip/işaretçi eklendiğinde veya açıldığında)
+  useEffect(() => {
+    if (recoverySessionReadyRef.current) return
+    if (clips.length === 0 && markers.length === 0 && subtitles.length === 0) return
+    recoverySessionReadyRef.current = true
+    void window.noircut?.recoveryInitSession?.({
+      projectId: projectIdRef.current,
+      projectName,
+      projectPath: projectPathRef.current,
+      document: buildCurrentDocument()
+    })
+  }, [buildCurrentDocument, clips.length, markers.length, projectName, subtitles.length])
+
+  // Katman 2 (Full Snapshot): isDirty iken, sürükleme ve oynatma dışındayken her 45sn veya 50 patch'te tam snapshot yaz
+  const writeFullRecoverySnapshot = useCallback(async () => {
+    if (!window.noircut?.recoveryWriteSnapshot) return
+    if (!history.isDirty || history.isInTransaction || player.playing) return
+    await flushJournalQueue()
+    await window.noircut.recoveryWriteSnapshot({
+      projectId: projectIdRef.current,
+      document: buildCurrentDocument()
+    })
+    patchesSinceSnapshotRef.current = 0
+  }, [buildCurrentDocument, flushJournalQueue, history.isDirty, history.isInTransaction, player.playing])
+
+  useEffect(() => {
+    if (patchesSinceSnapshotRef.current >= 50 && !history.isInTransaction && !player.playing) {
+      void writeFullRecoverySnapshot()
+    }
+  }, [history.currentRevisionId, history.isInTransaction, player.playing, writeFullRecoverySnapshot])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void writeFullRecoverySnapshot()
+    }, 45_000)
+    return () => window.clearInterval(timer)
+  }, [writeFullRecoverySnapshot])
+
+  // Başlangıçta çökme kurtarma kontrolü
+  useEffect(() => {
+    let alive = true
+    void window.noircut?.recoveryCheckPending?.().then((sessions) => {
+      if (alive && sessions && sessions.length > 0) {
+        setPendingRecovery(sessions[0])
+      }
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  // Pencere başlığı ve kapanış koruması için isDirty senkronu
+  useEffect(() => {
+    document.title = `NoirCut — ${projectName}${history.isDirty ? ' •' : ''}`
+    window.noircut?.projectSetDirty?.(history.isDirty)
+  }, [history.isDirty, projectName])
+
+  // Global slider transaction gruplaması (<input type="range">)
+  useEffect(() => {
+    let activeSliderTx = false
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && target.tagName === 'INPUT' && (target as HTMLInputElement).type === 'range') {
+        if (!history.docRef.current.transaction) {
+          activeSliderTx = true
+          history.beginTransaction('Parametre Ayarı')
+        }
+      }
+    }
+    const onPointerUp = () => {
+      if (activeSliderTx) {
+        activeSliderTx = false
+        history.commitTransaction()
+      }
+    }
+    const onAbort = () => {
+      if (activeSliderTx) {
+        activeSliderTx = false
+        history.abortTransaction()
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && activeSliderTx) {
+        e.preventDefault()
+        onAbort()
+      }
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('pointerup', onPointerUp, true)
+    window.addEventListener('pointercancel', onPointerUp, true)
+    window.addEventListener('blur', onAbort)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('pointerup', onPointerUp, true)
+      window.removeEventListener('pointercancel', onPointerUp, true)
+      window.removeEventListener('blur', onAbort)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [history])
+
+  // Eski autosave anlık görüntü desteği (NoirLauncher uyumluluğu)
   useEffect(() => {
     if (clips.length === 0 && markers.length === 0) return
     if (!window.noircut?.writeAutosave) return
@@ -2398,19 +2528,44 @@ export default function App() {
     return () => window.clearTimeout(timer)
   }, [buildCurrentProject, clips.length, markers.length])
 
-  const handleSaveProject = useCallback(async () => {
-    if (!window.noircut?.saveProject) return
+  const handleSaveProject = useCallback(async (): Promise<boolean> => {
+    if (!window.noircut?.saveProject) return false
     const project = buildCurrentProject()
     const res = await window.noircut.saveProject(project)
-    if (res.canceled) return
+    if (res.canceled) return false
     if (res.ok) {
-      recordRecentProject(res.path)
+      history.markSaved()
+      if (res.path) {
+        projectPathRef.current = res.path
+        setProjectName(res.path.split(/[\\/]/).pop()?.replace(/\.noircut$/i, '') || 'Proje')
+        recordRecentProject(res.path)
+      }
+      patchesSinceSnapshotRef.current = 0
+      pendingJournalRef.current = []
+      void window.noircut?.recoveryWriteSnapshot?.({
+        projectId: projectIdRef.current,
+        document: buildCurrentDocument()
+      })
       void window.noircut?.dismissAutosave?.()
       showToast(`Proje kaydedildi: ${res.path?.split(/[\\/]/).pop() ?? ''}`)
+      return true
     } else {
       alert(`Proje kaydedilemedi:\n${res.error ?? 'Bilinmeyen hata'}`)
+      return false
     }
-  }, [buildCurrentProject, recordRecentProject, showToast])
+  }, [buildCurrentDocument, buildCurrentProject, history, recordRecentProject, showToast])
+
+  // Kapanışta "Kaydet" seçildiğinde main process'ten gelen istek
+  useEffect(() => {
+    if (!window.noircut?.onAppRequestSaveBeforeQuit) return
+    return window.noircut.onAppRequestSaveBeforeQuit(() => {
+      void handleSaveProject().then((ok) => {
+        if (ok) {
+          window.noircut?.projectConfirmQuitSaved?.()
+        }
+      })
+    })
+  }, [handleSaveProject])
 
   const handleArchiveProject = useCallback(async () => {
     if (!window.noircut?.archiveProject) return
@@ -2447,28 +2602,58 @@ export default function App() {
   )
 
   const applyLoadedProjectResult = useCallback(
-    (res: Awaited<ReturnType<NonNullable<typeof window.noircut>['loadProject']>>) => {
+    (
+      res: Awaited<ReturnType<NonNullable<typeof window.noircut>['loadProject']>>,
+      opts?: { markDirty?: boolean; overrideName?: string }
+    ) => {
       if (!res.ok || !res.project) {
         alert(`Proje açılamadı:\n${res.error ?? 'Bilinmeyen hata'}`)
         return false
       }
       const proj = res.project
+      const nextLanes = normalizeLanesMap(proj.lanes, proj.clips)
+      const nextDoc: ProjectDocument = {
+        schemaVersion: proj.schemaVersion ?? CURRENT_PROJECT_SCHEMA_VERSION,
+        activeMediaId: proj.activeMediaId ?? null,
+        mediaRefs: proj.mediaRefs ?? [],
+        clips: proj.clips ?? [],
+        effectClips: proj.effectClips ?? [],
+        lanes: nextLanes,
+        customLuts: proj.customLuts ?? {},
+        draftCredit: proj.draftCredit ?? defaultCreditConfig('noir-opening'),
+        fallbackGrade: proj.fallbackGrade ?? defaultColorGrade(),
+        exportSettings: proj.exportSettings ?? defaultExportSettings(),
+        markers: proj.markers ?? [],
+        stills: proj.stills ?? [],
+        autoDucking: Boolean(proj.autoDucking),
+        subtitles: proj.subtitles ?? [],
+        subtitleStyle: proj.subtitleStyle ?? defaultSubtitleStyle(),
+        masterGainDb: typeof proj.masterGainDb === 'number' ? proj.masterGainDb : 0
+      }
+
       lib.replaceAll(res.mediaItems ?? [], proj.activeMediaId ?? null)
-      setClips(proj.clips ?? [])
-      setLanes(normalizeLanesMap(proj.lanes, proj.clips))
-      setMarkers(proj.markers ?? [])
+      history.resetDocument(nextDoc, !opts?.markDirty)
       setActiveMarkerId(null)
-      setStills(proj.stills ?? [])
-      setSubtitles(proj.subtitles ?? [])
-      setSubtitleStyle(proj.subtitleStyle ?? defaultSubtitleStyle())
-      setMasterGainDb(typeof proj.masterGainDb === 'number' ? proj.masterGainDb : 0)
-      setAutoDucking(Boolean(proj.autoDucking))
-      setCustomLuts(proj.customLuts ?? {})
-      setDraftCredit(proj.draftCredit ?? defaultCreditConfig('noir-opening'))
-      setFallbackGrade(proj.fallbackGrade ?? defaultColorGrade())
-      if (proj.exportSettings) setExportSettings(proj.exportSettings)
       setSelectedClipId(null)
       player.seek(0)
+
+      const resolvedName =
+        opts?.overrideName ||
+        res.path?.split(/[\\/]/).pop()?.replace(/\.noircut$/i, '') ||
+        'Adsız Proje'
+      projectPathRef.current = res.path ?? null
+      setProjectName(resolvedName)
+      recoverySessionReadyRef.current = true
+      patchesSinceSnapshotRef.current = 0
+      pendingJournalRef.current = []
+
+      void window.noircut?.recoveryInitSession?.({
+        projectId: projectIdRef.current,
+        projectName: resolvedName,
+        projectPath: projectPathRef.current,
+        document: nextDoc
+      })
+
       if (res.path) recordRecentProject(res.path)
       setShowLauncher(false)
 
@@ -2482,7 +2667,7 @@ export default function App() {
       )
       return true
     },
-    [lib, player, recordRecentProject, showToast]
+    [history, lib, player, recordRecentProject, setSelectedClipId, showToast]
   )
 
   const handleRestoreAutosave = useCallback(
@@ -2519,20 +2704,114 @@ export default function App() {
   )
 
   const handleStartFreshStudio = useCallback(() => {
-    setClips([])
-    setLanes(defaultLanes())
-    setMarkers([])
+    const freshDoc = createDefaultProjectDocument()
+    history.resetDocument(freshDoc, true)
     setActiveMarkerId(null)
-    setStills([])
     setSelectedClipId(null)
-    setFallbackGrade(defaultColorGrade())
-    setUndoStack([])
-    setRedoStack([])
+    projectPathRef.current = null
+    setProjectName('Adsız Proje')
+    recoverySessionReadyRef.current = false
+    patchesSinceSnapshotRef.current = 0
+    pendingJournalRef.current = []
     lib.replaceAll([], null)
     player.seek(0)
     setShowLauncher(false)
     showToast('Yeni stüdyo kurgusu başlatıldı')
-  }, [lib, player, showToast])
+  }, [history, lib, player, setSelectedClipId, showToast])
+
+  const handleRecoverSession = useCallback(async () => {
+    if (!pendingRecovery || !window.noircut?.recoveryLoadRecovery || !window.noircut?.projectHydrateDocument) return
+    setRecoveryBusy(true)
+    try {
+      const rec = await window.noircut.recoveryLoadRecovery(pendingRecovery.projectId)
+      if (!rec.ok || !rec.document) {
+        showToast(rec.error || 'Kurtarma verisi okunamadı')
+        setPendingRecovery(null)
+        return
+      }
+      projectIdRef.current = pendingRecovery.projectId
+      const hydrated = await window.noircut.projectHydrateDocument(rec.document, rec.projectPath)
+      if (applyLoadedProjectResult(hydrated, { markDirty: true, overrideName: rec.projectName })) {
+        setPendingRecovery(null)
+        showToast(
+          `Oturum kurtarıldı (${rec.appliedJournalCount ?? 0} günlük işlemi uygulandı)`
+        )
+      }
+    } finally {
+      setRecoveryBusy(false)
+    }
+  }, [applyLoadedProjectResult, pendingRecovery, showToast])
+
+  const handleOpenOriginalFromRecovery = useCallback(async () => {
+    if (!pendingRecovery) return
+    setRecoveryBusy(true)
+    try {
+      const origPath = pendingRecovery.projectPath
+      await window.noircut?.recoveryClearSession?.(pendingRecovery.projectId)
+      setPendingRecovery(null)
+      if (origPath && window.noircut?.loadProjectByPath) {
+        const res = await window.noircut.loadProjectByPath(origPath)
+        applyLoadedProjectResult(res)
+      } else {
+        await handleLoadProject()
+      }
+    } finally {
+      setRecoveryBusy(false)
+    }
+  }, [applyLoadedProjectResult, handleLoadProject, pendingRecovery])
+
+  const handleSaveAsFromRecovery = useCallback(async () => {
+    if (
+      !pendingRecovery ||
+      !window.noircut?.recoveryLoadRecovery ||
+      !window.noircut?.saveProject ||
+      !window.noircut?.projectHydrateDocument
+    ) {
+      return
+    }
+    setRecoveryBusy(true)
+    try {
+      const rec = await window.noircut.recoveryLoadRecovery(pendingRecovery.projectId)
+      if (!rec.ok || !rec.document) {
+        showToast(rec.error || 'Kurtarma verisi okunamadı')
+        return
+      }
+      const d = rec.document
+      const projToSave: NoirCutProject = {
+        version: 1,
+        schemaVersion: d.schemaVersion ?? CURRENT_PROJECT_SCHEMA_VERSION,
+        savedAt: new Date().toISOString(),
+        activeMediaId: d.activeMediaId,
+        mediaRefs: d.mediaRefs,
+        clips: d.clips,
+        effectClips: d.effectClips,
+        lanes: d.lanes,
+        customLuts: d.customLuts,
+        draftCredit: d.draftCredit,
+        fallbackGrade: d.fallbackGrade,
+        exportSettings: d.exportSettings,
+        markers: d.markers,
+        stills: d.stills,
+        autoDucking: d.autoDucking,
+        subtitles: d.subtitles,
+        subtitleStyle: d.subtitleStyle,
+        masterGainDb: d.masterGainDb
+      }
+      const saveRes = await window.noircut.saveProject(projToSave)
+      if (saveRes.canceled) return
+      if (!saveRes.ok) {
+        alert(`Proje kaydedilemedi:\n${saveRes.error ?? 'Bilinmeyen hata'}`)
+        return
+      }
+      await window.noircut?.recoveryClearSession?.(pendingRecovery.projectId)
+      const hydrated = await window.noircut.projectHydrateDocument(d, saveRes.path ?? null)
+      if (applyLoadedProjectResult(hydrated, { markDirty: false })) {
+        setPendingRecovery(null)
+      }
+    } finally {
+      setRecoveryBusy(false)
+    }
+  }, [applyLoadedProjectResult, pendingRecovery, showToast])
 
   const [trackingMask, setTrackingMask] = useState(false)
 
@@ -2884,6 +3163,7 @@ export default function App() {
         handleLoadProject()
         return
       }
+      if (isTyping(e.target) || e.repeat) return
       if ((e.ctrlKey || e.metaKey) && keyLower === 'z') {
         e.preventDefault()
         if (e.shiftKey) {
@@ -2898,7 +3178,6 @@ export default function App() {
         handleRedo()
         return
       }
-      if (isTyping(e.target) || e.repeat) return
       if ((e.ctrlKey || e.metaKey) && keyLower === 'a') {
         e.preventDefault()
         handleSelectAllClips()
@@ -3147,8 +3426,10 @@ export default function App() {
         onTab={setTab}
         theme={theme}
         onThemeChange={setTheme}
-        canUndo={undoStack.length > 0}
-        canRedo={redoStack.length > 0}
+        projectName={projectName}
+        projectSaved={!history.isDirty}
+        canUndo={history.canUndo}
+        canRedo={history.canRedo}
         onUndo={handleUndo}
         onRedo={handleRedo}
         onSaveProject={handleSaveProject}
@@ -3453,6 +3734,9 @@ export default function App() {
               onUpdateCreditPosition={handleUpdateCreditPosition}
               onUpdateCreditFontSize={handleUpdateCreditFontSize}
               onDoubleClickCreditEdit={handleDoubleClickCreditEdit}
+              onBeginTransaction={history.beginTransaction}
+              onCommitTransaction={history.commitTransaction}
+              onAbortTransaction={history.abortTransaction}
               wbPickerActive={wbPickerActive}
               onPickWbRgb={handlePickWbRgb}
               onCancelWbPicker={() => setWbPickerActive(false)}
@@ -3572,8 +3856,8 @@ export default function App() {
             canPlay={clips.length > 0}
             inPoint={inPoint}
             outPoint={outPoint}
-            canUndo={undoStack.length > 0}
-            canRedo={redoStack.length > 0}
+            canUndo={history.canUndo}
+            canRedo={history.canRedo}
             onUndo={handleUndo}
             onRedo={handleRedo}
             onMarkIn={handleMarkIn}
@@ -3652,8 +3936,21 @@ export default function App() {
             onGroupSelected={handleGroupSelected}
             onLinkSelected={handleLinkSelected}
             onNestSelected={handleNestSelected}
+            onBeginTransaction={history.beginTransaction}
+            onCommitTransaction={history.commitTransaction}
+            onAbortTransaction={history.abortTransaction}
           />
         </>
+      )}
+
+      {pendingRecovery && (
+        <RecoveryModal
+          session={pendingRecovery}
+          busy={recoveryBusy}
+          onRecover={() => void handleRecoverSession()}
+          onOpenOriginal={() => void handleOpenOriginalFromRecovery()}
+          onSaveAs={() => void handleSaveAsFromRecovery()}
+        />
       )}
 
       <div className="pointer-events-none absolute bottom-[3px] right-5 flex items-center gap-1.5 font-mono text-[9px] text-white/30">

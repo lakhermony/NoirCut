@@ -87,7 +87,22 @@ const api: NoirCutApi = {
     const handler = (_e: unknown, p: AsrProgress) => cb(p)
     ipcRenderer.on('asr:progress', handler)
     return () => ipcRenderer.removeListener('asr:progress', handler)
-  }
+  },
+  recoveryInitSession: (req) => ipcRenderer.invoke('recovery:initSession', req),
+  recoveryAppendPatch: (req) => ipcRenderer.invoke('recovery:appendPatch', req),
+  recoveryWriteSnapshot: (req) => ipcRenderer.invoke('recovery:writeSnapshot', req),
+  recoveryClearSession: (projectId) => ipcRenderer.invoke('recovery:clearSession', projectId),
+  recoveryCheckPending: () => ipcRenderer.invoke('recovery:checkPending'),
+  recoveryLoadRecovery: (projectId) => ipcRenderer.invoke('recovery:loadRecovery', projectId),
+  projectHydrateDocument: (doc, filePath) =>
+    ipcRenderer.invoke('project:hydrate-document', { doc, filePath }),
+  projectSetDirty: (dirty) => ipcRenderer.send('project:set-dirty', dirty),
+  onAppRequestSaveBeforeQuit: (cb) => {
+    const handler = () => cb()
+    ipcRenderer.on('app:request-save-before-quit', handler)
+    return () => ipcRenderer.removeListener('app:request-save-before-quit', handler)
+  },
+  projectConfirmQuitSaved: () => ipcRenderer.send('project:confirm-quit-saved')
 }
 
 contextBridge.exposeInMainWorld('noircut', api)

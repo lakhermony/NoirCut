@@ -63,6 +63,9 @@ export default function Monitor({
   onUpdateCreditPosition,
   onUpdateCreditFontSize,
   onDoubleClickCreditEdit,
+  onBeginTransaction,
+  onCommitTransaction,
+  onAbortTransaction,
   wbPickerActive = false,
   onPickWbRgb,
   onCancelWbPicker,
@@ -132,6 +135,9 @@ export default function Monitor({
   onUpdateCreditPosition?: (clipId: string | null, x: number, y: number) => void
   onUpdateCreditFontSize?: (clipId: string | null, fontSize: number) => void
   onDoubleClickCreditEdit?: () => void
+  onBeginTransaction?: (label: string) => void
+  onCommitTransaction?: () => void
+  onAbortTransaction?: () => void
   wbPickerActive?: boolean
   onPickWbRgb?: (r01: number, g01: number, b01: number) => void
   onCancelWbPicker?: () => void
@@ -1488,6 +1494,9 @@ export default function Monitor({
                           : undefined
                       }
                       onDoubleClickEdit={onDoubleClickCreditEdit}
+                      onBeginTransaction={onBeginTransaction}
+                      onCommitTransaction={onCommitTransaction}
+                      onAbortTransaction={onAbortTransaction}
                     />
                   )
                 })}
