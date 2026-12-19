@@ -21,6 +21,7 @@ import {
   type AudioFxRack,
   type AudioIrPreset
 } from '../../../shared/audioAutomation'
+import { LruAudioBufferCache } from '../../../shared/resourcePools'
 import {
   dbToGain,
   defaultAudioEffectsChain,
@@ -64,9 +65,18 @@ export class NoirAudioEngine {
   private readonly stripMap = new WeakMap<HTMLMediaElement, ChannelStripNodes>()
   /** Kanal kimliği (V1, A1, A2...) -> o kanalda en son aktif olan şerit (canlı VU/Peak okuması için) */
   private readonly activeLaneStrips = new Map<string, ChannelStripNodes>()
-  /** Yüklenmiş Impulse Response AudioBuffer önbelleği */
-  private readonly irBufferCache = new Map<AudioIrPreset, AudioBuffer>()
+  /** Yüklenmiş Impulse Response / AudioBuffer önbelleği (64 MB LRU sınırı) */
+  private readonly irBufferCache = new LruAudioBufferCache<AudioBuffer>(64 * 1024 * 1024)
   private readonly irLoading = new Set<AudioIrPreset>()
+
+  /** Tek Ana Saat (Single Master Clock) için aktif AudioContext erişimi */
+  public getAudioContext(): AudioContext | null {
+    return this.ctx
+  }
+
+  public clearBufferCache(): void {
+    this.irBufferCache.clear()
+  }
 
   private loadIrBuffer(preset: AudioIrPreset, onLoaded?: (buf: AudioBuffer) => void): void {
     const cached = this.irBufferCache.get(preset)

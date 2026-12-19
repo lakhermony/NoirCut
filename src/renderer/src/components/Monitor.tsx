@@ -5,6 +5,7 @@ import {
   resolveActiveEffectClipsAt,
   type EffectClip
 } from '../../../shared/effects'
+import { isActiveInHalfOpenRange } from '../../../shared/frameEvaluator'
 import type { LaneMap } from '../../../shared/timeline'
 import type { SolverPreviewFrames } from '../../../shared/timelineEditSolver'
 import type { CreditConfig } from '../../../shared/credits'
@@ -562,14 +563,7 @@ export default function Monitor({
         lanes: lns
       } = latestRef.current
       const curT = overrideTime ?? timeRef?.current ?? liveTimeRef.current
-      const clipActiveAtTime = Boolean(
-        ac &&
-          Number.isFinite(ac.start) &&
-          Number.isFinite(ac.duration) &&
-          ac.duration > 0 &&
-          curT >= ac.start &&
-          curT < ac.start + ac.duration
-      )
+      const clipActiveAtTime = Boolean(ac && isActiveInHalfOpenRange(ac.start, ac.duration, curT))
       const clipLocalTime = ac && clipActiveAtTime ? Math.max(0, curT - ac.start) : 0
       const resolvedEffects = [
         ...(ac && clipActiveAtTime
@@ -679,16 +673,40 @@ export default function Monitor({
       renderFrame(true)
       return
     }
+    const onContextLost = (e: Event) => {
+      e.preventDefault()
+      engineRef.current?.dispose()
+      engineRef.current = null
+      setWebglReady(false)
+      setWebglDrawn(false)
+    }
+    const onContextRestored = () => {
+      try {
+        const restored = new WebGLColorEngine(canvas)
+        engineRef.current = restored
+        setWebglReady(true)
+        renderFrameRef.current(true)
+      } catch {
+        setWebglReady(false)
+      }
+    }
+    canvas.addEventListener('webglcontextlost', onContextLost, false)
+    canvas.addEventListener('webglcontextrestored', onContextRestored, false)
+
     try {
       const engine = new WebGLColorEngine(canvas)
       engineRef.current = engine
       setWebglReady(true)
       renderFrame(true)
       return () => {
+        canvas.removeEventListener('webglcontextlost', onContextLost, false)
+        canvas.removeEventListener('webglcontextrestored', onContextRestored, false)
         engine.dispose()
         if (engineRef.current === engine) engineRef.current = null
       }
     } catch {
+      canvas.removeEventListener('webglcontextlost', onContextLost, false)
+      canvas.removeEventListener('webglcontextrestored', onContextRestored, false)
       setWebglReady(false)
       return undefined
     }

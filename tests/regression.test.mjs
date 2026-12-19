@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 38
+const TOTAL_SUITES = 41
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -54,6 +54,10 @@ async function runAllTests() {
     join(ROOT, 'src/shared/projectSchemaMigration.ts'),
     join(ROOT, 'src/main/persistence/projectStorage.ts'),
     join(ROOT, 'src/main/media/media-relink.ts'),
+    join(ROOT, 'src/shared/playbackClock.ts'),
+    join(ROOT, 'src/shared/frameEvaluator.ts'),
+    join(ROOT, 'src/shared/resourcePools.ts'),
+    join(ROOT, 'src/main/processRegistry.ts'),
         join(ROOT, 'src/shared/timelineEditSolver.ts'),
         join(ROOT, 'src/shared/audioAutomation.ts'),
         join(ROOT, 'src/main/export/compileAudioFilterGraph.ts'),
@@ -2858,6 +2862,165 @@ async function runAllTests() {
     })
     assert.deepEqual(offViolations, [], 'Offline clip project must pass timeline invariants cleanly')
     console.log(`[PASS] 38/${TOTAL_SUITES} Media Relink (Partial Hash, Alt Klasör Otomatik Eşleştirme & Offline Güvenliği)`)
+
+    // -------------------------------------------------------------------------
+    // 39. Single Master Clock & Deterministik evaluateFrameState Testi
+    // -------------------------------------------------------------------------
+    const clockMod = require(join(COMPILED_DIR, 'shared/playbackClock.js'))
+    const evalMod = require(join(COMPILED_DIR, 'shared/frameEvaluator.js'))
+    const { PlaybackClock, shouldSeekMediaElement } = clockMod
+    const { evaluateFrameState } = evalMod
+
+    let fakeNowMs = 1000
+    const mockAudioCtx = { currentTime: 10.0, state: 'running' }
+    const clock = new PlaybackClock(() => fakeNowMs)
+    clock.setAudioSource(mockAudioCtx)
+    clock.start(2.0, 1.0)
+    assert.equal(clock.clockSourceKind, 'audio')
+    mockAudioCtx.currentTime = 11.25
+    assert.ok(Math.abs(clock.getTime() - 3.25) < 1e-6, 'AudioContext must be authoritative while running')
+
+    // AudioContext askıya alınınca performance.now() fallback'ine kesintisiz geçer
+    mockAudioCtx.state = 'suspended'
+    assert.ok(Math.abs(clock.getTime() - 3.25) < 1e-6)
+    assert.equal(clock.clockSourceKind, 'perf')
+    fakeNowMs += 500
+    assert.ok(Math.abs(clock.getTime() - 3.75) < 1e-6, 'Fallback performance.now() must advance smoothly')
+
+    // Pause / scrub modunda doğrudan playhead döner
+    clock.pause(5.5)
+    fakeNowMs += 2000
+    assert.equal(clock.getTime(), 5.5)
+    assert.equal(shouldSeekMediaElement(3.0, 3.03, true), false, '0.03s drift during play must not cause seek storm')
+    assert.equal(shouldSeekMediaElement(3.0, 3.08, true), true, '>0.06s drift during play must seek')
+    assert.equal(shouldSeekMediaElement(3.0, 3.02, false), true, '>0.01s drift while paused must seek')
+
+    // evaluateFrameState: yarı-açık [2.0, 4.0) sınır testi (1ms önce, başlangıç, orta, tam bitiş, 1ms sonra)
+    const evalTimeline = {
+      clips: [
+        {
+          id: 'ev-v1',
+          mediaId: 'm1',
+          lane: 'V1',
+          name: 'Main',
+          start: 0,
+          in: 0,
+          duration: 10,
+          gainDb: 0,
+          fadeIn: 0,
+          fadeOut: 0,
+          audioDetached: false
+        }
+      ],
+      effectClips: [
+        {
+          id: 'ev-fx1',
+          trackId: 'FX1',
+          startTime: 2.0,
+          duration: 2.0,
+          effectType: 'glow',
+          name: 'Glow',
+          enabled: true,
+          params: { intensity: 0.7 }
+        }
+      ],
+      lanes: {
+        FX1: { muted: false, solo: false },
+        V1: { muted: false, solo: false }
+      }
+    }
+    const fBefore = evaluateFrameState(evalTimeline, 1.999)
+    const fStart = evaluateFrameState(evalTimeline, 2.0)
+    const fMid = evaluateFrameState(evalTimeline, 3.0)
+    const fEnd = evaluateFrameState(evalTimeline, 4.0)
+    const fAfter = evaluateFrameState(evalTimeline, 4.001)
+    assert.equal(fBefore.activeEffects.length, 0, '1ms before start must be inactive')
+    assert.equal(fStart.activeEffects.length, 1, 'Exact start must be active')
+    assert.equal(fMid.activeEffects.length, 1, 'Middle of range must be active')
+    assert.equal(fEnd.activeEffects.length, 0, 'Exact end frame must be inactive (half-open)')
+    assert.equal(fAfter.activeEffects.length, 0, '1ms after end must be inactive')
+    // Oynatma / duraklatma aynı saf fonksiyon çıktısını verir (önceki kareden artık yok)
+    assert.deepEqual(evaluateFrameState(evalTimeline, 4.0), fEnd)
+    console.log(`[PASS] 39/${TOTAL_SUITES} Single Master Clock & Deterministik evaluateFrameState ([start, end) Sınırları)`)
+
+    // -------------------------------------------------------------------------
+    // 40. LRU Video Dekoder Havuzu & AudioBuffer Önbellek Tahliyesi
+    // -------------------------------------------------------------------------
+    const poolsMod = require(join(COMPILED_DIR, 'shared/resourcePools.js'))
+    const { LruVideoDecoderPool, LruAudioBufferCache } = poolsMod
+
+    const disposedVideos = []
+    const makeMockVideo = (name) => ({
+      name,
+      paused: false,
+      srcRemoved: false,
+      loaded: false,
+      pause() {
+        this.paused = true
+      },
+      removeAttribute(attr) {
+        if (attr === 'src') this.srcRemoved = true
+      },
+      load() {
+        this.loaded = true
+      }
+    })
+    const vPool = new LruVideoDecoderPool(3, (k, el) => disposedVideos.push({ k, el }))
+    vPool.acquire('c1', () => makeMockVideo('c1'))
+    vPool.acquire('c2', () => makeMockVideo('c2'))
+    vPool.acquire('c3', () => makeMockVideo('c3'))
+    vPool.acquire('c4', () => makeMockVideo('c4'))
+    vPool.acquire('c5', () => makeMockVideo('c5'))
+    assert.equal(vPool.size, 3)
+    assert.equal(disposedVideos.length, 2)
+    assert.equal(disposedVideos[0].k, 'c1')
+    assert.ok(disposedVideos[0].el.paused && disposedVideos[0].el.srcRemoved && disposedVideos[0].el.loaded)
+    // c3'e dokun -> MRU olur, c6 gelince c4 tahliye edilmeli
+    assert.ok(vPool.get('c3'))
+    vPool.acquire('c6', () => makeMockVideo('c6'))
+    assert.equal(disposedVideos[2].k, 'c4')
+
+    const evictedAudio = []
+    const aCache = new LruAudioBufferCache(4096, (k) => evictedAudio.push(k))
+    aCache.set('a1', { byteLength: 2048 })
+    aCache.set('a2', { byteLength: 2048 })
+    assert.equal(aCache.totalBytes, 4096)
+    aCache.get('a1') // a1 MRU, a2 LRU
+    aCache.set('a3', { byteLength: 2048 })
+    assert.equal(aCache.totalBytes, 4096)
+    assert.deepEqual(evictedAudio, ['a2'])
+    console.log(`[PASS] 40/${TOTAL_SUITES} LRU Video Dekoder Havuzu & AudioBuffer Bellek Bütçesi Tahliyesi`)
+
+    // -------------------------------------------------------------------------
+    // 41. ProcessRegistry Alt Süreç İptal & Zombi Temizliği Testi
+    // -------------------------------------------------------------------------
+    const procRegMod = require(join(COMPILED_DIR, 'main/processRegistry.js'))
+    const { ProcessRegistry } = procRegMod
+    const testRegistry = new ProcessRegistry()
+
+    const { id: p1Id } = testRegistry.spawn(
+      process.execPath,
+      ['-e', 'setInterval(() => {}, 1000)'],
+      { stdio: 'ignore' },
+      'export'
+    )
+    assert.equal(testRegistry.activeCount, 1)
+    assert.ok(p1Id.startsWith('export-'))
+    const killedCount = await testRegistry.killByTag('export', 300)
+    assert.equal(killedCount, 1)
+    assert.equal(testRegistry.activeCount, 0)
+
+    // SIGTERM'i yoksayıp SIGKILL eskalasyonu gerektiren süreç
+    const { id: p2Id } = testRegistry.spawn(
+      process.execPath,
+      ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)'],
+      { stdio: 'ignore' },
+      'asr'
+    )
+    assert.equal(testRegistry.activeCount, 1)
+    await testRegistry.kill(p2Id, 150)
+    assert.equal(testRegistry.activeCount, 0, 'Process ignoring SIGTERM must be forcefully killed via SIGKILL')
+    console.log(`[PASS] 41/${TOTAL_SUITES} ProcessRegistry Alt Süreç İptal (SIGTERM -> SIGKILL) & Zombi Koruması`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

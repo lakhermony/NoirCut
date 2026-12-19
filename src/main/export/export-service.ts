@@ -80,6 +80,7 @@ import {
 } from '../../shared/timeline'
 import type { ExportResult, VideoEncoderId } from '../../shared/types'
 import { getEngineInfo } from '../engine/ffmpeg-engine'
+import { processRegistry } from '../processRegistry'
 import { getMediaItem } from '../media/media-service'
 
 let activeProc: ChildProcess | null = null
@@ -100,9 +101,11 @@ function sendProgress(win: BrowserWindow | null, percent: number, force = false)
 
 export function cancelActiveExport(): void {
   if (activeProc) {
-    activeProc.kill('SIGTERM')
+    const p = activeProc
     activeProc = null
+    void processRegistry.kill(p, 1500)
   }
+  void processRegistry.killByTag('export', 1500)
 }
 
 export function pauseActiveExport(): boolean {
@@ -1235,6 +1238,7 @@ export async function exportTimeline(
         ...(tempLutDir ? { cwd: tempLutDir } : {}),
         windowsHide: true
       })
+      processRegistry.register(proc, 'export')
       activeProc = proc
       let stderr = ''
 

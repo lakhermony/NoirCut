@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'child_process'
+import { processRegistry } from '../processRegistry'
 import { existsSync, readdirSync } from 'fs'
 import { mkdir, readFile, rm } from 'fs/promises'
 import { tmpdir } from 'os'
@@ -59,6 +60,7 @@ export function runProcess(
       stdio: ['ignore', 'pipe', 'pipe'],
       ...(options.env ? { env: options.env } : {})
     })
+    processRegistry.register(child, 'asr')
 
     let stdout = ''
     let stderr = ''

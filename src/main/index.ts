@@ -11,6 +11,7 @@ import {
   savePreMigrationBackup,
   saveProjectAtomic
 } from './persistence/projectStorage'
+import { processRegistry } from './processRegistry'
 import type { ExportRequest, NoirSoundscapeId } from '../shared/timeline'
 import type {
   AsrGenerateRequest,
@@ -820,8 +821,13 @@ app.whenReady().then(async () => {
 })
 
 app.on('before-quit', () => {
+  processRegistry.killAllSync()
   markCleanExitSync()
   clearActiveRecoverySessionsSync()
+})
+
+app.on('will-quit', () => {
+  processRegistry.killAllSync()
 })
 
 app.on('window-all-closed', () => {

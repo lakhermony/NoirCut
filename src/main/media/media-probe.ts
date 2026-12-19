@@ -6,6 +6,7 @@ import { spawn } from 'child_process'
 import { extname } from 'path'
 import type { MediaKind, PeaksResult } from '../../shared/types'
 import { getEngineInfo, probe } from '../engine/ffmpeg-engine'
+import { processRegistry } from '../processRegistry'
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp'])
 const IMAGE_CODECS = new Set(['png', 'mjpeg', 'jpeg2000', 'webp', 'bmp', 'tiff'])
@@ -123,6 +124,7 @@ export async function makeThumbnail(
       'pipe:1'
     )
     const proc = spawn(engine.ffmpegPath, args, { windowsHide: true })
+    processRegistry.register(proc, 'media')
     const chunks: Buffer[] = []
     proc.stdout.on('data', (chunk: Buffer) => chunks.push(chunk))
     proc.on('close', (code) => {
@@ -173,6 +175,7 @@ export async function extractPeaks(
       ],
       { windowsHide: true }
     )
+    processRegistry.register(proc, 'media')
 
     let bucketIdx = 0
     let sampleInBucket = 0

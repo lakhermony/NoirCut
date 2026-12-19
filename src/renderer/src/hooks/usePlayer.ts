@@ -23,6 +23,8 @@ import {
   type TimelineClip
 } from '../../../shared/timeline'
 import type { MediaItem } from '../../../shared/types'
+import { PlaybackClock, shouldSeekMediaElement } from '../../../shared/playbackClock'
+import { disposeVideoElement } from '../../../shared/resourcePools'
 import { noirAudioEngine } from '../lib/noir-audio-engine'
 import type { ProxyPlaybackMode } from '../types'
 
@@ -233,6 +235,8 @@ export function usePlayer(
     if (el) {
       overlayVideoElsRef.current.set(clipId, el)
     } else {
+      const prev = overlayVideoElsRef.current.get(clipId)
+      if (prev) disposeVideoElement(prev)
       overlayVideoElsRef.current.delete(clipId)
     }
   }, [])
@@ -327,9 +331,7 @@ export function usePlayer(
       const needSeek =
         forceSeek ||
         srcChanged ||
-        (!isPlaying &&
-          (clip.reverse ||
-            (!scrubbingRef.current && el.tagName === 'VIDEO' ? drift > 0.25 : drift > 0.04))) ||
+        shouldSeekMediaElement(el.currentTime, targetSourceTime, isPlaying) ||
         (isPlaying && (clip.reverse || isReverseShuttle))
 
       if (needSeek) {
@@ -585,15 +587,28 @@ export function usePlayer(
     syncAllAt(timeRef.current, playing, false)
   }, [clips, lanes, playing, shuttleRate, syncAllAt])
 
+  // Tek Ana Saat (Single Master Clock: AudioContext.currentTime -> performance.now() fallback)
+  const masterClockRef = useRef<PlaybackClock | null>(null)
+  if (!masterClockRef.current) {
+    masterClockRef.current = new PlaybackClock()
+  }
+
   // Doğrudan oynatma döngüsü (J/K/L shuttle hız çarpanı destekli)
   useEffect(() => {
-    if (!playing) return
+    const clock = masterClockRef.current!
+    if (!playing) {
+      clock.pause(timeRef.current)
+      return
+    }
+    clock.setAudioSource(noirAudioEngine.getAudioContext())
+    clock.start(timeRef.current, shuttleRateRef.current || 1)
     anchorWallRef.current = performance.now()
     anchorTimeRef.current = timeRef.current
     let raf = 0
 
     const tick = (now: number) => {
       if (scrubbingRef.current) {
+        clock.seek(timeRef.current)
         anchorWallRef.current = now
         anchorTimeRef.current = timeRef.current
         raf = requestAnimationFrame(tick)
@@ -601,38 +616,9 @@ export function usePlayer(
       }
 
       const rate = shuttleRateRef.current || 1
-      let nextT = anchorTimeRef.current + ((now - anchorWallRef.current) / 1000) * rate
-
-      // Normal ileri oynatmada alt video saatini ana referans kabul et (klip sınırında takılmaması için bitime 35ms kala serbest saat geçişi yap)
-      const vEl = videoRef.current
-      const curVClip = rate > 0 ? getVisualStackAt(nextT)[0] : undefined
-      if (
-        rate > 0 &&
-        curVClip &&
-        !curVClip.reverse &&
-        vEl &&
-        vEl.dataset.clipId === curVClip.id &&
-        !vEl.paused &&
-        !vEl.seeking &&
-        vEl.readyState >= 2 &&
-        nextT < curVClip.start + curVClip.duration - 0.035
-      ) {
-        const vm = mediaMap.get(curVClip.mediaId)
-        if (vm?.mediaKind !== 'image' && vm?.mediaKind !== 'audio') {
-          const spd = Math.max(0.25, Math.min(4.0, (curVClip.speed ?? 100) / 100))
-          const videoBasedT = curVClip.start + (vEl.currentTime - curVClip.in) / spd
-          if (
-            Number.isFinite(videoBasedT) &&
-            videoBasedT >= curVClip.start - 0.02 &&
-            videoBasedT <= curVClip.start + curVClip.duration &&
-            Math.abs(videoBasedT - nextT) < 1.25
-          ) {
-            nextT = Math.max(0, videoBasedT)
-            anchorTimeRef.current = nextT
-            anchorWallRef.current = now
-          }
-        }
-      }
+      clock.setAudioSource(noirAudioEngine.getAudioContext())
+      clock.setRate(rate)
+      const nextT = clock.getTime()
 
       if (rate > 0 && (total <= 0 || nextT >= total)) {
         timeRef.current = total

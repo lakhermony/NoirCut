@@ -22,6 +22,7 @@ import type {
   RelinkApplyResult
 } from '../../shared/types'
 import { getEngineInfo } from '../engine/ffmpeg-engine'
+import { processRegistry } from '../processRegistry'
 import { extractPeaks, makeThumbnail, probeMedia, type ProbeResult } from './media-probe'
 import { computePartialFingerprint } from './media-relink'
 
@@ -529,6 +530,7 @@ export function startProxyGeneration(
           args.push('-movflags', '+faststart', outPath)
 
           const proc = spawn(bin, args, { windowsHide: true })
+          processRegistry.register(proc, 'proxy')
           let stderr = ''
           proc.stdout.on('data', (chunk: Buffer) => {
             const text = chunk.toString()
