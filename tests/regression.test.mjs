@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 33
+const TOTAL_SUITES = 37
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -50,6 +50,9 @@ async function runAllTests() {
         join(ROOT, 'src/core/legacy-adapter.ts'),
         join(ROOT, 'src/shared/timeline.ts'),
     join(ROOT, 'src/shared/timelineClipboard.ts'),
+    join(ROOT, 'src/shared/timelineInvariants.ts'),
+    join(ROOT, 'src/shared/projectSchemaMigration.ts'),
+    join(ROOT, 'src/main/persistence/projectStorage.ts'),
         join(ROOT, 'src/shared/timelineEditSolver.ts'),
         join(ROOT, 'src/shared/audioAutomation.ts'),
         join(ROOT, 'src/main/export/compileAudioFilterGraph.ts'),
@@ -2199,6 +2202,534 @@ async function runAllTests() {
     assert.equal(undone.state.present.clips.length, 2, 'Single Ctrl+Z must remove all pasted clips at once')
 
     console.log(`[PASS] 33/${TOTAL_SUITES} Timeline Klip Kopyala / Yapıştır (Derin Kopya, Bağlı Grup, Kilitli İz & Tek Adım Undo)`)
+
+    // -------------------------------------------------------------------------
+    // 34. Atomik Kayıt & Path Bazlı Yazma Kuyruğu (Write Mutex)
+    // -------------------------------------------------------------------------
+    const projectStorageMod = require(join(COMPILED_DIR, 'main/persistence/projectStorage.js'))
+    const {
+      MAX_ROLLING_BACKUPS,
+      saveProjectAtomic,
+      listProjectBackups,
+      restoreProjectBackup,
+      savePreMigrationBackup
+    } = projectStorageMod
+
+    const storageTmpRoot = join(TEMP_ROOT, 'project-storage-test')
+    const storageUserData = join(storageTmpRoot, 'userData')
+    const storageProjDir = join(storageTmpRoot, 'projects')
+    mkdirSync(storageProjDir, { recursive: true })
+    const atomicTarget = join(storageProjDir, 'film.noircut')
+
+    const makeTestProj = (seq) => ({
+      version: 1,
+      schemaVersion: 2,
+      savedAt: new Date(1700000000000 + seq * 1000).toISOString(),
+      activeMediaId: 'm1',
+      mediaRefs: [{ id: 'm1', path: '/tmp/sample.mp4' }],
+      clips: [],
+      lanes: { V1: { muted: false, solo: false }, A1: { muted: false, solo: false } },
+      customLuts: {},
+      draftCredit: { templateId: 'noir-opening', title: `Seq ${seq}`, subtitle: '', duration: 3, x: 0.5, y: 0.5 },
+      fallbackGrade: {},
+      masterGainDb: seq
+    })
+
+    // 34.1 10 eşzamanlı kayıt -> sonuncu bozulmadan diskte kalır
+    const concurrentSaves = Array.from({ length: 10 }, (_, idx) =>
+      saveProjectAtomic(atomicTarget, makeTestProj(idx + 1), { baseUserDataDir: storageUserData })
+    )
+    const concurrentResults = await Promise.all(concurrentSaves)
+    assert.ok(concurrentResults.every((r) => r.ok === true), 'All 10 queued saves must succeed')
+    const diskAfter10 = JSON.parse(readFileSync(atomicTarget, 'utf8'))
+    assert.equal(diskAfter10.masterGainDb, 10, 'Last queued write must win cleanly')
+
+    // 34.2 Rename/yazma hatasında önceki dosya tek byte bozulmaz ve .tmp kalmaz
+    const beforeFailBytes = readFileSync(atomicTarget, 'utf8')
+    const failRes = await saveProjectAtomic(atomicTarget, makeTestProj(999), {
+      baseUserDataDir: storageUserData,
+      atomicOpts: {
+        fsHooks: {
+          rename: async () => {
+            const err = new Error('Simulated EIO rename failure')
+            err.code = 'EIO'
+            throw err
+          }
+        }
+      }
+    })
+    assert.equal(failRes.ok, false)
+    const afterFailBytes = readFileSync(atomicTarget, 'utf8')
+    assert.equal(afterFailBytes, beforeFailBytes, 'Target file must remain byte-for-byte intact on failure')
+    const leftoverTmp = readdirSync(storageProjDir).filter((f) => f.includes('.tmp.'))
+    assert.equal(leftoverTmp.length, 0, 'No orphan .tmp files may remain after failure')
+
+    // Hata sonrası kuyruk kilitlenmemeli
+    const recoverWrite = await saveProjectAtomic(atomicTarget, makeTestProj(11), {
+      baseUserDataDir: storageUserData
+    })
+    assert.equal(recoverWrite.ok, true, 'Write queue must not deadlock after a failed write')
+    console.log(`[PASS] 34/${TOTAL_SUITES} Atomik Kayıt, Path Yazma Kuyruğu & Hata İzolasyonu`)
+
+    // -------------------------------------------------------------------------
+    // 35. Rolling Backup Rotasyonu (MAX_ROLLING_BACKUPS = 8 & Tekilleştirme)
+    // -------------------------------------------------------------------------
+    assert.equal(MAX_ROLLING_BACKUPS, 8)
+    const backupTestTarget = join(storageProjDir, 'rolling.noircut')
+    for (let i = 1; i <= 12; i++) {
+      const r = await saveProjectAtomic(backupTestTarget, makeTestProj(i), {
+        baseUserDataDir: storageUserData
+      })
+      assert.equal(r.ok, true)
+    }
+    const backupsAfter12 = await listProjectBackups(backupTestTarget, {
+      baseUserDataDir: storageUserData
+    })
+    const rollingOnly = backupsAfter12.filter((b) => !b.isPreMigration)
+    assert.equal(rollingOnly.length, 8, 'Rolling backup rotation must retain exactly 8 newest backups')
+
+    // Değişiklik olmayan ardışık kayıtta gereksiz yedek üretilmemeli
+    const dupRes = await saveProjectAtomic(backupTestTarget, makeTestProj(12), {
+      baseUserDataDir: storageUserData
+    })
+    assert.equal(dupRes.ok, true)
+    const backupsAfterDup = await listProjectBackups(backupTestTarget, {
+      baseUserDataDir: storageUserData
+    })
+    assert.equal(
+      backupsAfterDup.filter((b) => !b.isPreMigration).length,
+      8,
+      'Identical consecutive save must not create redundant backup'
+    )
+    const restoredBackup = await restoreProjectBackup(rollingOnly[0].path)
+    assert.equal(restoredBackup.ok, true)
+    assert.equal(restoredBackup.project.masterGainDb, 11, 'Newest backup must hold previous saved state (11)')
+    console.log(`[PASS] 35/${TOTAL_SUITES} Rolling Backup Rotasyonu (8 Slot, Hash Tekilleştirme & Geri Yükleme)`)
+
+    // -------------------------------------------------------------------------
+    // 36. Şema Migrasyon Motoru (v0 -> v2 & İleri Sürüm Koruması)
+    // -------------------------------------------------------------------------
+    const migrationMod = require(join(COMPILED_DIR, 'shared/projectSchemaMigration.js'))
+    const invariantsMod = require(join(COMPILED_DIR, 'shared/timelineInvariants.js'))
+    const { CURRENT_PROJECT_SCHEMA_VERSION: MIG_VER, migrateProjectData } = migrationMod
+    const { validateTimelineInvariants, repairTimelineState } = invariantsMod
+
+    const legacyV0Project = {
+      version: 1,
+      savedAt: '2025-01-01T00:00:00.000Z',
+      activeMediaId: 'm1',
+      mediaRefs: [{ id: 'm1', path: '/tmp/legacy.mp4' }],
+      clips: [
+        {
+          id: 'c-leg-1',
+          mediaId: 'm1',
+          lane: 'V1',
+          name: 'Legacy Clip',
+          start: 0,
+          in: 0,
+          duration: 4,
+          gainDb: 0,
+          fadeIn: 0.2,
+          fadeOut: 0.3,
+          audioDetached: false
+        }
+      ],
+      lanes: { V1: { muted: false, solo: false } },
+      customLuts: {}
+    }
+    const legacySnapshotBefore = JSON.stringify(legacyV0Project)
+    const migRes = migrateProjectData(legacyV0Project)
+    assert.equal(JSON.stringify(legacyV0Project), legacySnapshotBefore, 'Migration must be pure (no input mutation)')
+    assert.equal(migRes.ok, true)
+    assert.equal(migRes.fromVersion, 0)
+    assert.equal(migRes.toVersion, MIG_VER)
+    assert.equal(migRes.migrated, true)
+    assert.equal(migRes.project.schemaVersion, MIG_VER)
+    assert.equal(migRes.project.lanes.V1.syncLock, true)
+    assert.equal(migRes.project.lanes.V1.locked, false)
+    assert.equal(migRes.project.clips[0].fadeInSec, 0.2)
+
+    const legacyViolations = validateTimelineInvariants({
+      clips: migRes.project.clips,
+      lanes: migRes.project.lanes,
+      mediaIds: migRes.project.mediaRefs.map((m) => m.id)
+    })
+    assert.deepEqual(legacyViolations, [], 'Migrated v0 project must pass timeline invariants with 0 violations')
+
+    // İleri sürüm koruması (CURRENT_PROJECT_SCHEMA_VERSION + 1)
+    const futureProj = { ...migRes.project, schemaVersion: MIG_VER + 1 }
+    const futureRes = migrateProjectData(futureProj)
+    assert.equal(futureRes.ok, false)
+    assert.equal(futureRes.errorCode, 'FUTURE_SCHEMA_VERSION')
+
+    // Pre-migration yedeği rolling rotasyonda silinmemeli
+    const preMigPath = await savePreMigrationBackup(
+      backupTestTarget,
+      legacySnapshotBefore,
+      0,
+      MIG_VER,
+      { baseUserDataDir: storageUserData }
+    )
+    assert.ok(preMigPath, 'Pre-migration backup must be written')
+    const allBackupsWithPreMig = await listProjectBackups(backupTestTarget, {
+      baseUserDataDir: storageUserData
+    })
+    assert.ok(allBackupsWithPreMig.some((b) => b.isPreMigration), 'Pre-migration backup must be preserved')
+    console.log(`[PASS] 36/${TOTAL_SUITES} Şema Migrasyon Motoru (v0 -> v${MIG_VER}, İleri Sürüm Koruması & Pre-Migration Yedeği)`)
+
+    // -------------------------------------------------------------------------
+    // 37. Undo/Redo Invariant Fuzz Testi (300 Deterministik Rastgele İşlem)
+    // -------------------------------------------------------------------------
+    const fuzzHistoryMod = require(join(COMPILED_DIR, 'shared/history-core.js'))
+    const fuzzSolverMod = require(join(COMPILED_DIR, 'shared/timelineEditSolver.js'))
+    const fuzzClipboardMod = require(join(COMPILED_DIR, 'shared/timelineClipboard.js'))
+
+    function mulberry32(seed) {
+      let a = seed >>> 0
+      return function () {
+        a |= 0
+        a = (a + 0x6d2b79f5) | 0
+        let t = Math.imul(a ^ (a >>> 15), 1 | a)
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+      }
+    }
+
+    const rng = mulberry32(0x4e4f4952)
+    const fuzzInitialDoc = fuzzHistoryMod.createDefaultProjectDocument()
+    fuzzInitialDoc.mediaRefs = [
+      { id: 'm1', path: '/tmp/v1.mp4' },
+      { id: 'm2', path: '/tmp/v2.mp4' }
+    ]
+    fuzzInitialDoc.lanes = {
+      V1: { muted: false, solo: false, locked: false, syncLock: true },
+      V2: { muted: false, solo: false, locked: false, syncLock: true },
+      A1: { muted: false, solo: false, locked: false, syncLock: true },
+      A2: { muted: false, solo: false, locked: false, syncLock: true }
+    }
+    fuzzInitialDoc.clips = [
+      {
+        id: 'fuzz-init-v1',
+        mediaId: 'm1',
+        lane: 'V1',
+        name: 'Init V1',
+        start: 0,
+        in: 1,
+        duration: 4,
+        gainDb: 0,
+        fadeIn: 0,
+        fadeOut: 0,
+        audioDetached: false
+      },
+      {
+        id: 'fuzz-init-a1',
+        mediaId: 'm1',
+        lane: 'A1',
+        name: 'Init A1',
+        start: 0,
+        in: 1,
+        duration: 4,
+        gainDb: 0,
+        fadeIn: 0,
+        fadeOut: 0,
+        audioDetached: false,
+        linkGroupId: 'grp-init',
+        linkedClipId: 'fuzz-init-v1'
+      }
+    ]
+    // Make linkGroupId bidirectional on init
+    fuzzInitialDoc.clips[0].linkGroupId = 'grp-init'
+    fuzzInitialDoc.clips[0].linkedClipId = 'fuzz-init-a1'
+
+    const mediaDurationsMap = { m1: 60, m2: 60 }
+    let fuzzState = fuzzHistoryMod.createHistoryCoreState(fuzzInitialDoc, true)
+    let fuzzIdSeq = 1
+    let fuzzClipboard = null
+    let committedSteps = 0
+
+    for (let step = 0; step < 300; step++) {
+      const op = Math.floor(rng() * 10)
+      const prevClips = fuzzState.present.clips
+      const prevLanes = fuzzState.present.lanes
+
+      const commitFuzz = (label, updater) => {
+        const res = fuzzHistoryMod.commitHistoryStep(fuzzState, label, updater, 500)
+        if (res.entry) committedSteps++
+        fuzzState = res.state
+      }
+
+      if (op === 0 || prevClips.length === 0) {
+        // Klip ekle (çakışmasız sonuna)
+        const laneChoices = ['V1', 'V2', 'A1', 'A2']
+        const lane = laneChoices[Math.floor(rng() * laneChoices.length)]
+        const mediaId = rng() < 0.5 ? 'm1' : 'm2'
+        const maxEnd = prevClips
+          .filter((c) => c.lane === lane)
+          .reduce((m, c) => Math.max(m, c.start + c.duration), 0)
+        const gap = Number((rng() * 1.5).toFixed(3))
+        const dur = Number((1.2 + rng() * 2.5).toFixed(3))
+        const newId = `fz-clip-${fuzzIdSeq++}`
+        commitFuzz(`Fuzz Add ${step}`, (draft) => {
+          draft.clips.push({
+            id: newId,
+            mediaId,
+            lane,
+            name: newId,
+            start: Number((maxEnd + gap).toFixed(3)),
+            in: 2,
+            duration: dur,
+            gainDb: 0,
+            fadeIn: 0,
+            fadeOut: 0,
+            audioDetached: false
+          })
+        })
+      } else if (op === 1) {
+        // Klip böl (split)
+        const splittable = prevClips.filter((c) => c.duration >= 1.0)
+        if (splittable.length > 0) {
+          const target = splittable[Math.floor(rng() * splittable.length)]
+          const splitOffset = Number((target.duration * (0.3 + rng() * 0.4)).toFixed(3))
+          const rightId = `fz-split-${fuzzIdSeq++}`
+          commitFuzz(`Fuzz Split ${step}`, (draft) => {
+            const idx = draft.clips.findIndex((c) => c.id === target.id)
+            if (idx === -1) return
+            const orig = draft.clips[idx]
+            const leftDur = splitOffset
+            const rightDur = Number((orig.duration - leftDur).toFixed(6))
+            if (leftDur <= 0.1 || rightDur <= 0.1) return
+            // Bağlı gruptan bölünen tek parçayı temizle ki sahipsiz linkGroupId kalmasın
+            const hadLink = orig.linkGroupId
+            orig.duration = leftDur
+            orig.linkGroupId = null
+            orig.groupId = null
+            orig.syncPairId = null
+            orig.linkedClipId = null
+            if (hadLink) {
+              for (const other of draft.clips) {
+                if (other.id !== orig.id && other.linkGroupId === hadLink) {
+                  const remaining = draft.clips.filter(
+                    (x) => x.id !== orig.id && x.linkGroupId === hadLink
+                  )
+                  if (remaining.length < 2) {
+                    other.linkGroupId = null
+                    other.groupId = null
+                    other.syncPairId = null
+                    other.linkedClipId = null
+                  }
+                }
+              }
+            }
+            draft.clips.push({
+              ...JSON.parse(JSON.stringify(orig)),
+              id: rightId,
+              name: rightId,
+              start: Number((orig.start + leftDur).toFixed(6)),
+              in: Number((orig.in + leftDur).toFixed(6)),
+              duration: rightDur,
+              linkGroupId: null,
+              groupId: null,
+              syncPairId: null,
+              linkedClipId: null
+            })
+          })
+        }
+      } else if (op === 2) {
+        // Klip taşı (move to lane end)
+        const target = prevClips[Math.floor(rng() * prevClips.length)]
+        const laneClips = prevClips
+          .filter((c) => c.lane === target.lane && c.id !== target.id)
+          .sort((a, b) => a.start - b.start)
+        const endPos = laneClips.reduce((m, c) => Math.max(m, c.start + c.duration), 0)
+        const newStart = Number((endPos + rng() * 0.5).toFixed(3))
+        commitFuzz(`Fuzz Move ${step}`, (draft) => {
+          const c = draft.clips.find((x) => x.id === target.id)
+          if (c) c.start = newStart
+        })
+      } else if (op === 3) {
+        // Klip kırp (trim duration safely)
+        const trimmable = prevClips.filter((c) => c.duration > 0.6)
+        if (trimmable.length > 0) {
+          const target = trimmable[Math.floor(rng() * trimmable.length)]
+          const newDur = Number(Math.max(0.3, target.duration * (0.5 + rng() * 0.4)).toFixed(3))
+          commitFuzz(`Fuzz Trim ${step}`, (draft) => {
+            const c = draft.clips.find((x) => x.id === target.id)
+            if (c) c.duration = newDur
+          })
+        }
+      } else if (op === 4 && prevClips.length > 2) {
+        // Ripple Delete
+        const target = prevClips[Math.floor(rng() * prevClips.length)]
+        const rRes = fuzzSolverMod.solveRippleDelete({
+          clips: prevClips,
+          lanes: prevLanes,
+          targetClipId: target.id
+        })
+        if (rRes.clips.length !== prevClips.length) {
+          commitFuzz(`Fuzz Ripple ${step}`, (draft) => {
+            draft.clips = rRes.clips
+            // Sahipsiz linkGroupId varsa temizle (silinen eş yüzünden)
+            const rep = repairTimelineState({ clips: draft.clips, lanes: draft.lanes })
+            draft.clips = rep.clips
+          })
+        }
+      } else if (op === 5) {
+        // Slip
+        const target = prevClips[Math.floor(rng() * prevClips.length)]
+        const delta = Number(((rng() - 0.5) * 0.8).toFixed(3))
+        const sRes = fuzzSolverMod.solveSlipEdit({
+          clips: prevClips,
+          lanes: prevLanes,
+          clipId: target.id,
+          deltaSec: delta,
+          mediaDurations: mediaDurationsMap,
+          bypassLink: true
+        })
+        commitFuzz(`Fuzz Slip ${step}`, (draft) => {
+          draft.clips = sRes.clips
+        })
+      } else if (op === 6) {
+        // Slide
+        const target = prevClips[Math.floor(rng() * prevClips.length)]
+        const delta = Number(((rng() - 0.5) * 0.4).toFixed(3))
+        const slRes = fuzzSolverMod.solveSlideEdit({
+          clips: prevClips,
+          lanes: prevLanes,
+          clipId: target.id,
+          deltaSec: delta,
+          mediaDurations: mediaDurationsMap
+        })
+        commitFuzz(`Fuzz Slide ${step}`, (draft) => {
+          draft.clips = slRes.clips
+        })
+      } else if (op === 7) {
+        // Copy / Paste
+        const target = prevClips[Math.floor(rng() * prevClips.length)]
+        fuzzClipboard = fuzzClipboardMod.copyClipsToClipboard(prevClips, [target.id])
+        if (fuzzClipboard) {
+          const playhead = Number((rng() * 15).toFixed(3))
+          const pRes = fuzzClipboardMod.pasteClipsFromClipboard({
+            clipboard: fuzzClipboard,
+            clips: prevClips,
+            lanes: prevLanes,
+            playheadSec: playhead
+          })
+          if (pRes.ok) {
+            commitFuzz(`Fuzz Paste ${step}`, (draft) => {
+              draft.clips = pRes.nextClips
+            })
+          }
+        }
+      } else if (op === 8) {
+        // Link / Unlink iki klip
+        const vClips = prevClips.filter((c) => c.lane.startsWith('V') && !c.linkGroupId)
+        const aClips = prevClips.filter((c) => c.lane.startsWith('A') && !c.linkGroupId)
+        if (vClips.length > 0 && aClips.length > 0) {
+          const v = vClips[Math.floor(rng() * vClips.length)]
+          const a = aClips[Math.floor(rng() * aClips.length)]
+          const gid = `fz-grp-${fuzzIdSeq++}`
+          commitFuzz(`Fuzz Link ${step}`, (draft) => {
+            const dv = draft.clips.find((x) => x.id === v.id)
+            const da = draft.clips.find((x) => x.id === a.id)
+            if (dv && da) {
+              dv.linkGroupId = gid
+              dv.linkedClipId = da.id
+              da.linkGroupId = gid
+              da.linkedClipId = dv.id
+            }
+          })
+        } else {
+          const linked = prevClips.find((c) => Boolean(c.linkGroupId))
+          if (linked) {
+            const gid = linked.linkGroupId
+            commitFuzz(`Fuzz Unlink ${step}`, (draft) => {
+              for (const c of draft.clips) {
+                if (c.linkGroupId === gid) {
+                  c.linkGroupId = null
+                  c.groupId = null
+                  c.syncPairId = null
+                  c.linkedClipId = null
+                }
+              }
+            })
+          }
+        }
+      } else {
+        // Volume keyframe ekle/güncelle
+        const aClips = prevClips.filter((c) => c.lane.startsWith('A'))
+        if (aClips.length > 0) {
+          const target = aClips[Math.floor(rng() * aClips.length)]
+          const tSec = Number((rng() * Math.max(0.2, target.duration - 0.05)).toFixed(3))
+          const gainDb = Number((-24 + rng() * 30).toFixed(2))
+          const kfId = `fz-vkf-${fuzzIdSeq++}`
+          commitFuzz(`Fuzz VolKF ${step}`, (draft) => {
+            const c = draft.clips.find((x) => x.id === target.id)
+            if (!c) return
+            const list = (c.volumeKeyframes ?? []).filter((k) => Math.abs(k.timeSec - tSec) > 1e-4)
+            list.push({ id: kfId, timeSec: tSec, gainDb, easing: 'linear' })
+            list.sort((x, y) => x.timeSec - y.timeSec)
+            c.volumeKeyframes = list
+          })
+        }
+      }
+
+      // Her adımdan sonra invariant doğrulaması (0 ihlal)
+      const stepViolations = validateTimelineInvariants({
+        clips: fuzzState.present.clips,
+        lanes: fuzzState.present.lanes,
+        mediaIds: fuzzState.present.mediaRefs.map((m) => m.id)
+      })
+      assert.deepEqual(
+        stepViolations,
+        [],
+        `Fuzz step ${step} (op=${op}) produced invariant violations: ${JSON.stringify(stepViolations)}`
+      )
+    }
+
+    assert.ok(committedSteps >= 150, `Expected substantial committed fuzz steps, got ${committedSteps}`)
+    const finalDocSnapshot = structuredClone(fuzzState.present)
+
+    // Tüm işlemleri Undo ile başa kadar geri al
+    let undoCount = 0
+    while (fuzzState.past.length > 0) {
+      const u = fuzzHistoryMod.undoHistory(fuzzState)
+      fuzzState = u.state
+      undoCount++
+      const v = validateTimelineInvariants({
+        clips: fuzzState.present.clips,
+        lanes: fuzzState.present.lanes,
+        mediaIds: fuzzState.present.mediaRefs.map((m) => m.id)
+      })
+      assert.deepEqual(v, [], `Undo step ${undoCount} violated invariants`)
+    }
+    assert.equal(undoCount, committedSteps)
+    assert.deepEqual(
+      fuzzState.present,
+      fuzzInitialDoc,
+      'After undoing all fuzz operations, state must deepEqual initialDoc'
+    )
+
+    // Tüm işlemleri Redo ile ileri sar
+    let redoCount = 0
+    while (fuzzState.future.length > 0) {
+      const r = fuzzHistoryMod.redoHistory(fuzzState)
+      fuzzState = r.state
+      redoCount++
+      const v = validateTimelineInvariants({
+        clips: fuzzState.present.clips,
+        lanes: fuzzState.present.lanes,
+        mediaIds: fuzzState.present.mediaRefs.map((m) => m.id)
+      })
+      assert.deepEqual(v, [], `Redo step ${redoCount} violated invariants`)
+    }
+    assert.equal(redoCount, committedSteps)
+    assert.deepEqual(
+      fuzzState.present,
+      finalDocSnapshot,
+      'After redoing all fuzz operations, state must deepEqual finalDocSnapshot'
+    )
+
+    console.log(`[PASS] 37/${TOTAL_SUITES} Undo/Redo Invariant Fuzz Testi (300 İşlem, ${committedSteps} Commit, Tam Undo & Redo Eşitliği)`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

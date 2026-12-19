@@ -73,7 +73,8 @@ export function isHistoryDirty(state: HistoryCoreState): boolean {
 export function commitHistoryStep(
   state: HistoryCoreState,
   label: string,
-  updater: (draft: Draft<ProjectDocument>) => void
+  updater: (draft: Draft<ProjectDocument>) => void,
+  maxHistorySteps = MAX_HISTORY_STEPS
 ): { state: HistoryCoreState; entry: HistoryEntry | null } {
   // Eğer aktif bir transaction varsa, doğrudan transaction içine yazar
   if (state.transaction) {
@@ -97,8 +98,8 @@ export function commitHistoryStep(
 
   const nextPast = [...state.past, entry]
   const trimmedPast =
-    nextPast.length > MAX_HISTORY_STEPS
-      ? nextPast.slice(nextPast.length - MAX_HISTORY_STEPS)
+    nextPast.length > maxHistorySteps
+      ? nextPast.slice(nextPast.length - maxHistorySteps)
       : nextPast
 
   return {
@@ -156,7 +157,8 @@ export function updateHistoryTransaction(
 }
 
 export function commitHistoryTransaction(
-  state: HistoryCoreState
+  state: HistoryCoreState,
+  maxHistorySteps = MAX_HISTORY_STEPS
 ): { state: HistoryCoreState; entry: HistoryEntry | null } {
   const tx = state.transaction
   if (!tx) return { state, entry: null }
@@ -179,8 +181,8 @@ export function commitHistoryTransaction(
 
   const nextPast = [...state.past, entry]
   const trimmedPast =
-    nextPast.length > MAX_HISTORY_STEPS
-      ? nextPast.slice(nextPast.length - MAX_HISTORY_STEPS)
+    nextPast.length > maxHistorySteps
+      ? nextPast.slice(nextPast.length - maxHistorySteps)
       : nextPast
 
   return {

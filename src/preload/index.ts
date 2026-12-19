@@ -106,7 +106,9 @@ const api: NoirCutApi = {
   audioReadIrWav: (preset) => ipcRenderer.invoke('audio:read-ir', preset),
   gradeImportCubeLut: () => ipcRenderer.invoke('grade:importCubeLut'),
   gradeListSavedLuts: () => ipcRenderer.invoke('grade:listSavedLuts'),
-  gradeReadCubeLut: (storedPath) => ipcRenderer.invoke('grade:readCubeLut', storedPath)
+  gradeReadCubeLut: (storedPath) => ipcRenderer.invoke('grade:readCubeLut', storedPath),
+  listProjectBackups: (projectPath) => ipcRenderer.invoke('project:list-backups', projectPath),
+  restoreProjectBackup: (backupPath) => ipcRenderer.invoke('project:restore-backup', backupPath)
 }
 
 contextBridge.exposeInMainWorld('noircut', api)

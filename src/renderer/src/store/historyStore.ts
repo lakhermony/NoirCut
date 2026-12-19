@@ -15,8 +15,22 @@ import {
   type HistoryCoreState
 } from '../../../shared/history-core'
 import type { HistoryEntry, ProjectDocument } from '../../../shared/recovery'
+import { validateTimelineInvariants } from '../../../shared/timelineInvariants'
 
 export type DocumentUpdater = (draft: Draft<ProjectDocument>) => void
+
+function checkInvariantsInDev(actionLabel: string, doc: ProjectDocument): void {
+  const isProd = typeof process !== 'undefined' && process.env?.NODE_ENV === 'production'
+  if (isProd) return
+  const violations = validateTimelineInvariants({
+    clips: doc.clips,
+    lanes: doc.lanes,
+    mediaIds: doc.mediaRefs.map((m) => m.id)
+  })
+  if (violations.length > 0) {
+    console.error(`[TimelineInvariant] "${actionLabel}" sonrası ${violations.length} ihlal tespit edildi:`, violations)
+  }
+}
 
 export function useHistoryStore(onCommitEntry?: (entry: HistoryEntry) => void) {
   const [state, setState] = useState<HistoryCoreState>(() =>
@@ -31,6 +45,7 @@ export function useHistoryStore(onCommitEntry?: (entry: HistoryEntry) => void) {
   const commit = useCallback((label: string, updater: DocumentUpdater) => {
     const res = commitHistoryStep(stateRef.current, label, updater)
     if (res.state !== stateRef.current) {
+      checkInvariantsInDev(label, res.state.present)
       stateRef.current = res.state
       setState(res.state)
     }
@@ -57,6 +72,7 @@ export function useHistoryStore(onCommitEntry?: (entry: HistoryEntry) => void) {
   const commitTransaction = useCallback(() => {
     const res = commitHistoryTransaction(stateRef.current)
     if (res.state !== stateRef.current) {
+      checkInvariantsInDev(res.entry?.label ?? 'Transaction', res.state.present)
       stateRef.current = res.state
       setState(res.state)
     }
@@ -77,6 +93,7 @@ export function useHistoryStore(onCommitEntry?: (entry: HistoryEntry) => void) {
   const undo = useCallback(() => {
     const res = undoHistory(stateRef.current)
     if (res.state !== stateRef.current) {
+      checkInvariantsInDev(`Undo: ${res.entry?.label ?? ''}`, res.state.present)
       stateRef.current = res.state
       setState(res.state)
     }
@@ -86,6 +103,7 @@ export function useHistoryStore(onCommitEntry?: (entry: HistoryEntry) => void) {
   const redo = useCallback(() => {
     const res = redoHistory(stateRef.current)
     if (res.state !== stateRef.current) {
+      checkInvariantsInDev(`Redo: ${res.entry?.label ?? ''}`, res.state.present)
       stateRef.current = res.state
       setState(res.state)
     }

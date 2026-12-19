@@ -400,4 +400,14 @@ export interface NoirCutApi {
   }>
   gradeListSavedLuts?: () => Promise<Array<{ name: string; storedPath: string }>>
   gradeReadCubeLut?: (storedPath: string) => Promise<{ ok: boolean; lut?: Lut3D; error?: string }>
+  listProjectBackups?: (projectPath: string) => Promise<
+    Array<{
+      path: string
+      fileName: string
+      createdAt: string
+      sizeBytes: number
+      isPreMigration: boolean
+    }>
+  >
+  restoreProjectBackup?: (backupPath: string) => Promise<ProjectLoadResult>
 }

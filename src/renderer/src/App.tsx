@@ -4,6 +4,7 @@ import {
   splitClipListAtTimes,
   splitEffectClipsAtTimes
 } from '../../shared/beat-sync'
+import { repairTimelineState } from '../../shared/timelineInvariants'
 import {
   cloneColorGrade,
   computeAutoWhiteBalance,
@@ -316,7 +317,7 @@ export default function App() {
   const [statusToast, setStatusToast] = useState<string | null>(null)
   const [wbPickerActive, setWbPickerActive] = useState(false)
   const [showLauncher, setShowLauncher] = useState(true)
-  const [appVersion, setAppVersion] = useState('1.0.12')
+  const [appVersion, setAppVersion] = useState('1.0.13')
   const [recentProjects, setRecentProjects] = useState<RecentProjectEntry[]>(() => {
     try {
       const raw = window.localStorage.getItem('noircut.recentProjects.v1')
@@ -2765,13 +2766,20 @@ export default function App() {
       }
       const proj = res.project
       const nextLanes = normalizeLanesMap(proj.lanes, proj.clips)
+      const repaired = repairTimelineState({
+        clips: proj.clips ?? [],
+        lanes: nextLanes
+      })
+      if (repaired.repairs.length > 0) {
+        console.warn('[TimelineRepair] Proje yüklenirken otomatik onarımlar uygulandı:', repaired.repairs)
+      }
       const nextDoc: ProjectDocument = {
         schemaVersion: proj.schemaVersion ?? CURRENT_PROJECT_SCHEMA_VERSION,
         activeMediaId: proj.activeMediaId ?? null,
         mediaRefs: proj.mediaRefs ?? [],
-        clips: proj.clips ?? [],
+        clips: repaired.clips,
         effectClips: proj.effectClips ?? [],
-        lanes: nextLanes,
+        lanes: repaired.lanes,
         customLuts: proj.customLuts ?? {},
         draftCredit: proj.draftCredit ?? defaultCreditConfig('noir-opening'),
         fallbackGrade: proj.fallbackGrade ?? defaultColorGrade(),

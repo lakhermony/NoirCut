@@ -14,7 +14,7 @@ import type {
   TimelineClip
 } from './timeline'
 
-export const CURRENT_PROJECT_SCHEMA_VERSION = 1
+export const CURRENT_PROJECT_SCHEMA_VERSION = 2
 
 export interface ProjectDocument {
   schemaVersion: number

@@ -4,6 +4,13 @@ import { copyFile, mkdir, readFile, writeFile } from 'fs/promises'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'path'
 import { parseCubeLut } from '../shared/lut'
 import type { NoirCutProject } from '../shared/project'
+import { migrateProjectData } from '../shared/projectSchemaMigration'
+import {
+  listProjectBackups,
+  restoreProjectBackup,
+  savePreMigrationBackup,
+  saveProjectAtomic
+} from './persistence/projectStorage'
 import type { ExportRequest, NoirSoundscapeId } from '../shared/timeline'
 import type { AsrGenerateRequest, AsrModelId } from '../shared/types'
 import {
@@ -452,17 +459,21 @@ app.whenReady().then(async () => {
     if (res.canceled || !res.filePath) return { ok: false, canceled: true }
     try {
       const target = res.filePath.endsWith('.noircut') ? res.filePath : `${res.filePath}.noircut`
-      await writeFile(target, JSON.stringify(project, null, 2), 'utf-8')
-      return { ok: true, path: target }
+      return await saveProjectAtomic(target, project)
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
   })
 
-  async function hydrateProject(project: NoirCutProject, filePath?: string) {
-    if (!project || project.version !== 1 || !Array.isArray(project.clips)) {
-      return { ok: false, error: 'Geçersiz .noircut proje dosyası.' }
+  async function hydrateProject(rawProject: unknown, filePath?: string, rawText?: string) {
+    const mig = migrateProjectData(rawProject)
+    if (!mig.ok) {
+      return { ok: false, errorCode: mig.errorCode, error: mig.error }
     }
+    if (mig.migrated && filePath && rawText) {
+      await savePreMigrationBackup(filePath, rawText, mig.fromVersion, mig.toVersion)
+    }
+    const project = mig.project
     const regularPaths: string[] = []
     const sfxItems = []
     const baseDir = filePath ? dirname(filePath) : process.cwd()
@@ -488,12 +499,22 @@ app.whenReady().then(async () => {
   async function loadProjectFromPath(filePath: string) {
     try {
       const raw = await readFile(filePath, 'utf-8')
-      const project = JSON.parse(raw) as NoirCutProject
-      return await hydrateProject(project, filePath)
+      const project = JSON.parse(raw) as unknown
+      return await hydrateProject(project, filePath, raw)
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
   }
+
+  ipcMain.handle('project:list-backups', async (_e, projectPath: string) => {
+    return listProjectBackups(projectPath)
+  })
+
+  ipcMain.handle('project:restore-backup', async (_e, backupPath: string) => {
+    const restored = await restoreProjectBackup(backupPath)
+    if (!restored.ok) return { ok: false, error: restored.error }
+    return await hydrateProject(restored.project, undefined, restored.raw)
+  })
 
   ipcMain.handle('project:load', async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender)

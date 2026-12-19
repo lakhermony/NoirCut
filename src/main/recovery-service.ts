@@ -13,6 +13,7 @@ import {
   type RecoverySessionLock,
   type RecoveryWriteSnapshotRequest
 } from '../shared/recovery'
+import { migrateProjectData } from '../shared/projectSchemaMigration'
 
 enablePatches()
 
@@ -76,20 +77,23 @@ function parseSnapshotEnvelope(raw: string): SnapshotEnvelope | null {
     const parsed = JSON.parse(raw) as Partial<SnapshotEnvelope>
     if (!parsed || typeof parsed !== 'object') return null
     if (!isValidProjectDocument(parsed.document)) return null
-    const schemaVersion =
-      typeof parsed.schemaVersion === 'number'
-        ? parsed.schemaVersion
-        : CURRENT_PROJECT_SCHEMA_VERSION
+    const rawDoc = parsed.document as unknown as Record<string, unknown>
+    const docVersion =
+      typeof rawDoc.schemaVersion === 'number'
+        ? rawDoc.schemaVersion
+        : typeof parsed.schemaVersion === 'number'
+          ? parsed.schemaVersion
+          : 0
+    const mig = migrateProjectData({ ...rawDoc, version: 1, schemaVersion: docVersion })
+    if (!mig.ok) return null
     return {
-      schemaVersion,
+      schemaVersion: mig.toVersion,
       savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
       document: {
         ...parsed.document,
-        schemaVersion:
-          typeof parsed.document.schemaVersion === 'number'
-            ? parsed.document.schemaVersion
-            : CURRENT_PROJECT_SCHEMA_VERSION
-      }
+        ...mig.project,
+        schemaVersion: mig.toVersion
+      } as ProjectDocument
     }
   } catch {
     return null
