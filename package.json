@@ -1,7 +1,7 @@
 {
   "name": "noircut",
   "productName": "NoirCut",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "license": "GPL-3.0-only",
   "description": "NoirCut - Cinema Darkroom Video Editor for Linux and Windows",
   "author": {
@@ -17,6 +17,7 @@
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node tests/regression.test.mjs",
+    "test:parity": "node scripts/parity/runParityTest.mjs",
     "licenses:generate": "node scripts/generate-licenses.mjs",
     "dist:linux": "npm run build && npm run licenses:generate && electron-builder --linux AppImage",
     "dist:linux:all": "npm run build && npm run licenses:generate && electron-builder --linux AppImage deb rpm",

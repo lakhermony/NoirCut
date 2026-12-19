@@ -3,3 +3,4 @@ out/
 dist/
 src-tauri/target/
 resources/bin/
+test-artifacts/

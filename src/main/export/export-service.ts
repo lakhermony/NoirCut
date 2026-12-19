@@ -81,6 +81,7 @@ import {
 import type { ExportResult, VideoEncoderId } from '../../shared/types'
 import { getEngineInfo } from '../engine/ffmpeg-engine'
 import { processRegistry } from '../processRegistry'
+import { REC709_FFMPEG_COLOR_ARGS } from '../../shared/renderPipelineSpec'
 import { getMediaItem } from '../media/media-service'
 
 let activeProc: ChildProcess | null = null
@@ -276,8 +277,12 @@ export async function exportTimeline(
         writeFileSync(cubePath, bakeColorGradeToCube(c.grade, customLuts, 33), 'utf-8')
         bakedLutCache.set(gradeKey, cubeFileName)
       }
-      // Yüksek bit derinlikli float RGB (gbrpf32le) üzerinde tetrahedral LUT uygulayarak 8-bit şeritlenmeyi önle
-      vChain.push(`format=gbrpf32le`, `lut3d=file=${escapeFilterPath(cubeFileName)}:interp=tetrahedral`)
+      // Yüksek bit derinlikli float RGB (gbrpf32le) üzerinde BT.709 renk matrisini koruyarak tetrahedral LUT uygula
+      vChain.push(
+        `scale=in_color_matrix=bt709:in_range=tv`,
+        `format=gbrpf32le`,
+        `lut3d=file=${escapeFilterPath(cubeFileName)}:interp=tetrahedral`
+      )
 
       const nf = c.grade.noirFilm
       const nfInt = Math.min(1, Math.max(0, (nf?.lookIntensity ?? 100) / 100))
@@ -680,7 +685,12 @@ export async function exportTimeline(
     }
 
     if (!postMaskLabel) {
-      vChain.push(`trim=duration=${c.duration.toFixed(4)}`, `setpts=PTS-STARTPTS`, `format=yuv420p`)
+      vChain.push(
+        `trim=duration=${c.duration.toFixed(4)}`,
+        `setpts=PTS-STARTPTS`,
+        `scale=out_color_matrix=bt709:out_range=tv`,
+        `format=yuv420p`
+      )
       filterParts.push(`${streamLabel}${vChain.join(',')}[${lbl}]`)
     }
     vSegLabels.push(`[${lbl}]`)
@@ -861,7 +871,7 @@ export async function exportTimeline(
 
   const aspectMask = buildAspectMaskFilter(settings.aspectMaskBurnIn, width, height)
   filterParts.push(
-    `${currentVLabel}${aspectMask ? `${aspectMask},` : ''}format=yuv420p[vout]`
+    `${currentVLabel}${aspectMask ? `${aspectMask},` : ''}scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[vout]`
   )
 
   // 2) Ses akışı (V* gömülü + A1..An) + Auto-Ducking (Diyalog Önceliği)
@@ -1177,14 +1187,7 @@ export async function exportTimeline(
       '-t',
       total.toFixed(4),
       ...vCodecArgs,
-      '-color_primaries',
-      'bt709',
-      '-color_trc',
-      'bt709',
-      '-colorspace',
-      'bt709',
-      '-color_range',
-      'tv',
+      ...REC709_FFMPEG_COLOR_ARGS,
       '-c:a',
       'aac',
       '-b:a',
