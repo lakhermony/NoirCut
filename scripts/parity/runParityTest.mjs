@@ -56,6 +56,22 @@ function writeRgb24ToPng(rgbBuf, outPngPath) {
   )
 }
 
+function computeMeanRgb(rgbBuf) {
+  const n = rgbBuf.length / 3
+  let r = 0
+  let g = 0
+  let b = 0
+  for (let i = 0; i < rgbBuf.length; i += 3) {
+    r += rgbBuf[i]
+    g += rgbBuf[i + 1]
+    b += rgbBuf[i + 2]
+  }
+  const meanR = r / n
+  const meanG = g / n
+  const meanB = b / n
+  return { meanR, meanG, meanB, mean: (meanR + meanG + meanB) / 3 }
+}
+
 function computeFrameMetrics(previewRgb, exportRgb) {
   const pixelCount = WIDTH * HEIGHT
   assert.equal(previewRgb.length, pixelCount * 3)
@@ -421,12 +437,31 @@ ipcRenderer.on('parity:run', async (_e, cfg) => {
 
       const previewRgb = decodePngToRgb24(previewPaths[ts.key])
       const exportRgb = decodePngToRgb24(exportPng)
+      const pMean = computeMeanRgb(previewRgb)
+      const eMean = computeMeanRgb(exportRgb)
+
+      const inspectDir = join(ROOT, 'test-artifacts', 'parity-inspect')
+      mkdirSync(inspectDir, { recursive: true })
+      copyFileSync(previewPaths[ts.key], join(inspectDir, `preview_${ts.t}s_${ts.key}.png`))
+      copyFileSync(exportPng, join(inspectDir, `export_${ts.t}s_${ts.key}.png`))
+
+      // Siyah kare güvenlik kilidi (t=1.2s ortalama parlaklık < 20 ise sahte PASS engellenir)
+      if (ts.key === 'gradedEffect' && (pMean.mean < 20 || eMean.mean < 20)) {
+        failed = true
+        console.error(
+          `[FAIL] ${ts.label} | Siyah kare güvenlik kilidi tetiklendi! preview meanRGB=${pMean.mean.toFixed(1)}, export meanRGB=${eMean.mean.toFixed(1)} (limit>=20)`
+        )
+      }
+
       const metrics = computeFrameMetrics(previewRgb, exportRgb)
       const th = PARITY_THRESHOLDS[ts.key]
-      const pass = metrics.mae <= th.maxMae && metrics.psnrDb >= th.minPsnrDb
+      const pass =
+        metrics.mae <= th.maxMae &&
+        metrics.psnrDb >= th.minPsnrDb &&
+        !(ts.key === 'gradedEffect' && (pMean.mean < 20 || eMean.mean < 20))
 
       console.log(
-        `[${pass ? 'PASS' : 'FAIL'}] ${ts.label} | MAE=${metrics.mae.toFixed(2)} (R:${metrics.maeR.toFixed(2)} G:${metrics.maeG.toFixed(2)} B:${metrics.maeB.toFixed(2)}, limit<=${th.maxMae}) | PSNR=${metrics.psnrDb.toFixed(2)} dB (limit>=${th.minPsnrDb} dB)`
+        `[${pass ? 'PASS' : 'FAIL'}] ${ts.label} | meanRGB(prev:${pMean.meanR.toFixed(1)}/${pMean.meanG.toFixed(1)}/${pMean.meanB.toFixed(1)}, exp:${eMean.meanR.toFixed(1)}/${eMean.meanG.toFixed(1)}/${eMean.meanB.toFixed(1)}) | MAE=${metrics.mae.toFixed(2)} (R:${metrics.maeR.toFixed(2)} G:${metrics.maeG.toFixed(2)} B:${metrics.maeB.toFixed(2)}, limit<=${th.maxMae}) | PSNR=${metrics.psnrDb.toFixed(2)} dB (limit>=${th.minPsnrDb} dB)`
       )
 
       if (!pass) {

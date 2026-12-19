@@ -105,16 +105,16 @@ export function generateParityFixture({ outDir, ffmpegPath }) {
           filmGrain: 0,
           analogFilm: {
             enabled: true,
-            halationThreshold: 80,
-            halationIntensity: 35,
+            halationThreshold: 75,
+            halationIntensity: 45,
             halationRadius: 40,
             grainAmount: 0,
             grainSize: 35,
             grainRoughness: 50
           },
-          lift: { r: 0.04, g: 0.0, b: -0.04, luma: 0.02 },
-          gamma: { r: 0.0, g: 0.02, b: 0.03, luma: 0.0 },
-          gain: { r: 0.05, g: 0.02, b: -0.02, luma: 0.03 },
+          lift: { x: 0.08, y: -0.04, l: 0.02 },
+          gamma: { x: -0.05, y: 0.06, l: 0.04 },
+          gain: { x: 0.10, y: 0.04, l: 0.08 },
           lutId: null,
           lutIntensity: 100
         }
