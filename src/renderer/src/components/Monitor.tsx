@@ -89,10 +89,14 @@ export default function Monitor({
   onInsertFromSource,
   twoUpPreview = null,
   twoUpMediaMap,
-  onShowToast
+  onShowToast,
+  offlineClipName = null,
+  onOpenRelink
 }: {
   media: MediaItem | null
   activeClip?: TimelineClip | null
+  offlineClipName?: string | null
+  onOpenRelink?: () => void
   effectClips?: EffectClip[]
   lanes?: LaneMap
   overlayLayers?: OverlayVisualLayer[]
@@ -1523,6 +1527,32 @@ export default function Monitor({
               </div>
             )
           })()}
+
+          {/* Çevrimdışı / Kayıp Medya Güvenli Placeholder Karesi */}
+          {offlineClipName && (
+            <div
+              data-testid="monitor-offline-placeholder"
+              className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-[#140c0e]/95 px-6 text-center backdrop-blur-sm"
+            >
+              <div className="mb-2 inline-flex items-center gap-2 rounded-full bg-rose-950/90 px-3 py-1 text-[11px] font-semibold tracking-widest text-rose-200 ring-1 ring-rose-500/40">
+                <span className="h-2 w-2 rounded-full bg-rose-500" />
+                MEDYA KAYIP
+              </div>
+              <p className="max-w-md truncate font-mono text-xs text-zinc-200">{offlineClipName}</p>
+              <p className="mt-1 text-[11px] text-zinc-400">
+                Dosya taşınmış veya silinmiş olabilir. Ses sessize alındı.
+              </p>
+              {onOpenRelink && (
+                <button
+                  type="button"
+                  onClick={onOpenRelink}
+                  className="mt-3 rounded-full bg-[var(--accent)]/15 px-3.5 py-1.5 text-[11px] font-medium text-[var(--accent)] ring-1 ring-[var(--accent)]/40 transition hover:bg-[var(--accent)]/25"
+                >
+                  Medyayı Yeniden Bağla
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Power Window / Blur / Mosaic / Vignette Canlı Maske Katmanı */}
           {activeClip?.mask?.enabled && (() => {

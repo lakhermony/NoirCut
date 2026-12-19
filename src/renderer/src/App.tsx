@@ -84,11 +84,13 @@ import type {
   EngineInfo,
   MediaItem,
   RecentProjectEntry,
+  RelinkApplyEntry,
   SilenceRegion
 } from '../../shared/types'
 import AudioWorkspace from './components/AudioWorkspace'
 import CommandIsland, { MAIN_TABS } from './components/CommandIsland'
 import AboutModal from './components/AboutModal'
+import { MediaRelinkModal } from './components/MediaRelinkModal'
 import ExportModal from './components/ExportModal'
 import ExportWorkspace, { type ExportQueueJob } from './components/ExportWorkspace'
 import EffectsLibraryPanel from './components/effects/EffectsLibraryPanel'
@@ -301,6 +303,7 @@ export default function App() {
   const [inPoint, setInPoint] = useState<number | null>(null)
   const [outPoint, setOutPoint] = useState<number | null>(null)
   const [exportOpen, setExportOpen] = useState(false)
+  const [relinkOpen, setRelinkOpen] = useState(false)
   const [aboutOpen, setAboutOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [exportProgress, setExportProgress] = useState(0)
@@ -317,7 +320,7 @@ export default function App() {
   const [statusToast, setStatusToast] = useState<string | null>(null)
   const [wbPickerActive, setWbPickerActive] = useState(false)
   const [showLauncher, setShowLauncher] = useState(true)
-  const [appVersion, setAppVersion] = useState('1.0.13')
+  const [appVersion, setAppVersion] = useState('1.0.14')
   const [recentProjects, setRecentProjects] = useState<RecentProjectEntry[]>(() => {
     try {
       const raw = window.localStorage.getItem('noircut.recentProjects.v1')
@@ -2526,7 +2529,15 @@ export default function App() {
       ...history.docRef.current.present,
       schemaVersion: CURRENT_PROJECT_SCHEMA_VERSION,
       activeMediaId: lib.activeId,
-      mediaRefs: lib.items.map((m) => ({ id: m.id, path: m.path }))
+      mediaRefs: lib.items.map((m) => ({
+        id: m.id,
+        path: m.path,
+        name: m.name,
+        fileSize: m.fileSize,
+        duration: m.duration,
+        partialHash: m.partialHash,
+        mediaKind: m.mediaKind
+      }))
     }),
     [history.docRef, lib.activeId, lib.items]
   )
@@ -2537,7 +2548,15 @@ export default function App() {
       schemaVersion: CURRENT_PROJECT_SCHEMA_VERSION,
       savedAt: new Date().toISOString(),
       activeMediaId: lib.activeId,
-      mediaRefs: lib.items.map((m) => ({ id: m.id, path: m.path })),
+      mediaRefs: lib.items.map((m) => ({
+        id: m.id,
+        path: m.path,
+        name: m.name,
+        fileSize: m.fileSize,
+        duration: m.duration,
+        partialHash: m.partialHash,
+        mediaKind: m.mediaKind
+      })),
       clips,
       effectClips,
       lanes,
@@ -2818,7 +2837,11 @@ export default function App() {
       if (res.path) recordRecentProject(res.path)
       setShowLauncher(false)
 
-      if (res.mediaErrors && res.mediaErrors.length > 0) {
+      const offlineLoaded = (res.mediaItems ?? []).filter((m) => m.isOffline)
+      if (offlineLoaded.length > 0) {
+        setRelinkOpen(true)
+        showToast(`${offlineLoaded.length} kayıp medya tespit edildi — Relink penceresi açıldı`)
+      } else if (res.mediaErrors && res.mediaErrors.length > 0) {
         alert(`Bazı medya dosyaları bulunamadı:\n${res.mediaErrors.join('\n')}`)
       }
       showToast(
@@ -2847,6 +2870,55 @@ export default function App() {
     await window.noircut?.dismissAutosave?.()
     setAutosaveStatus((prev) => (prev ? { ...prev, hasUncleanExit: false } : prev))
   }, [])
+
+  const offlineMediaItems = useMemo(
+    () => lib.items.filter((m) => Boolean(m.isOffline)),
+    [lib.items]
+  )
+
+  const hasOfflineTimelineClip = useMemo(() => {
+    if (offlineMediaItems.length === 0) return false
+    const offlineIds = new Set(offlineMediaItems.map((m) => m.id))
+    return clips.some((c) => offlineIds.has(c.mediaId))
+  }, [clips, offlineMediaItems])
+
+  const activeOfflineClipName = useMemo(() => {
+    const active = player.activePrimaryClip
+    if (!active) return null
+    const m = mediaMap.get(active.mediaId)
+    return m?.isOffline ? m.name : null
+  }, [mediaMap, player.activePrimaryClip])
+
+  const handleApplyRelink = useCallback(
+    async (entries: RelinkApplyEntry[]) => {
+      if (!window.noircut?.relinkApply || entries.length === 0) return
+      const res = await window.noircut.relinkApply(entries)
+      if (res.updatedItems.length > 0) {
+        lib.updateItems(res.updatedItems)
+        const updatedById = new Map(res.updatedItems.map((m) => [m.id, m]))
+        history.commit('Medya Yeniden Bağlandı', (draft) => {
+          draft.mediaRefs = draft.mediaRefs.map((ref) => {
+            const upd = updatedById.get(ref.id)
+            if (!upd) return ref
+            return {
+              ...ref,
+              path: upd.path,
+              name: upd.name,
+              fileSize: upd.fileSize,
+              duration: upd.duration,
+              partialHash: upd.partialHash,
+              mediaKind: upd.mediaKind
+            }
+          })
+        })
+        showToast(`${res.updatedItems.length} medya başarıyla yeniden bağlandı`)
+      }
+      if (res.errors.length > 0) {
+        showToast(`Bazı dosyalar bağlanamadı: ${res.errors[0]}`)
+      }
+    },
+    [history, lib, showToast]
+  )
 
   const handleLoadProject = useCallback(async () => {
     if (!window.noircut?.loadProject) return
@@ -3091,6 +3163,12 @@ export default function App() {
 
   const handleStartExport = useCallback(async () => {
     if (exporting || !window.noircut?.exportProject) return
+    if (hasOfflineTimelineClip) {
+      setExportOpen(false)
+      setRelinkOpen(true)
+      showToast('Kayıp medya dosyaları bağlanmadan dışa aktarma başlatılamaz')
+      return
+    }
     setExporting(true)
     setExportProgress(0)
     setExportResultPath(null)
@@ -3642,11 +3720,30 @@ export default function App() {
         exportSettings={exportSettings}
         mediaItems={lib.items}
         onExport={() => {
+          if (hasOfflineTimelineClip) {
+            showToast('Dışa aktarmadan önce kayıp medyaları yeniden bağlayın')
+            setRelinkOpen(true)
+            return
+          }
           setExportResultPath(null)
           setExportError(null)
           setExportOpen(true)
         }}
       />
+
+      {offlineMediaItems.length > 0 && (
+        <div className="pointer-events-auto absolute right-4 top-16 z-40">
+          <button
+            type="button"
+            data-testid="offline-media-pill"
+            onClick={() => setRelinkOpen(true)}
+            className="inline-flex items-center gap-2 rounded-full border border-rose-500/50 bg-[#241014]/95 px-3.5 py-1 text-[11px] font-semibold text-rose-200 shadow-lg backdrop-blur transition hover:bg-rose-950"
+          >
+            <span className="h-2 w-2 rounded-full bg-rose-500" />
+            Kayıp Medya ({offlineMediaItems.length})
+          </button>
+        </div>
+      )}
 
       <NoirLauncher
         open={showLauncher}
@@ -3671,6 +3768,12 @@ export default function App() {
       )}
 
       <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
+      <MediaRelinkModal
+        open={relinkOpen}
+        offlineItems={offlineMediaItems}
+        onClose={() => setRelinkOpen(false)}
+        onApplyRelink={handleApplyRelink}
+      />
       <ExportModal
         open={exportOpen}
         settings={exportSettings}
@@ -3953,6 +4056,8 @@ export default function App() {
               hasCopiedGrade={copiedGrade !== null}
               proxyPlaybackMode={proxyPlaybackMode}
               onProxyPlaybackModeChange={handleProxyPlaybackModeChange}
+              offlineClipName={activeOfflineClipName}
+              onOpenRelink={() => setRelinkOpen(true)}
               proxyScale={proxyScale}
               onProxyScaleChange={handleProxyScaleChange}
               onBatchProxyGenerate={handleBatchProxyGenerate}

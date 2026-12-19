@@ -30,7 +30,7 @@ export function getPlayableUrl(
   m: MediaItem | undefined | null,
   mode: ProxyPlaybackMode = 'auto'
 ): string | null {
-  if (!m) return null
+  if (!m || m.isOffline || !m.url) return null
   if (mode === 'original') return m.url
   if (m.proxyState === 'ready' && m.proxyUrl) return m.proxyUrl
   return m.url

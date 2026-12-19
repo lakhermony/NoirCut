@@ -14,6 +14,7 @@ export function useMediaLibrary() {
 
   const loadPeaks = useCallback((list: MediaItem[]) => {
     for (const m of list) {
+      if (m.isOffline) continue
       window.noircut.getPeaks(m.id).then((res) => {
         if (res) {
           setPeaksMap((prev) => ({ ...prev, [m.id]: res }))
@@ -108,6 +109,21 @@ export function useMediaLibrary() {
     })
   }, [])
 
+  const updateItems = useCallback(
+    (updated: MediaItem[]) => {
+      if (updated.length === 0) return
+      const byId = new Map(updated.map((m) => [m.id, m]))
+      setItems((prev) => prev.map((m) => byId.get(m.id) ?? m))
+      setPeaksMap((prev) => {
+        const next = { ...prev }
+        for (const m of updated) delete next[m.id]
+        return next
+      })
+      loadPeaks(updated)
+    },
+    [loadPeaks]
+  )
+
   return {
     items,
     active,
@@ -118,6 +134,7 @@ export function useMediaLibrary() {
     registerVirtualMedia,
     removeMedia,
     replaceAll,
+    updateItems,
     busy,
     errors,
     clearErrors: () => setErrors([])

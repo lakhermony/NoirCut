@@ -1860,6 +1860,7 @@ export default function Timeline({
                 >
                   {laneClips.map((c) => {
                     const m = mediaMap.get(c.mediaId)
+                    const isOfflineClip = Boolean(m?.isOffline)
                     const peaks = peaksMap[c.mediaId]
                     // Klipler arası tutarlı 2px sinematik boşluk
                     const clipW = Math.max(8, c.duration * pps - 2)
@@ -1940,9 +1941,21 @@ export default function Timeline({
                               : 'z-20 cursor-ew-resize brightness-105 transition-none'
                             : 'cursor-grab transition-[box-shadow,filter,background-color] duration-150 ease-out hover:brightness-[1.04]'
                         } ${
-                          isVideo || isCredit ? 'timeline-clip-video' : 'timeline-clip-audio'
+                          isOfflineClip
+                            ? 'bg-[#2a1216] ring-1 ring-rose-500/60'
+                            : isVideo || isCredit
+                              ? 'timeline-clip-video'
+                              : 'timeline-clip-audio'
                         } ${isSelected ? 'z-10' : ''}`}
                       >
+                        {isOfflineClip && (
+                          <div
+                            data-testid={`offline-badge-${c.id}`}
+                            className="pointer-events-none absolute inset-x-1 bottom-1 z-30 flex items-center justify-center rounded bg-rose-950/90 px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-rose-200 ring-1 ring-rose-500/40"
+                          >
+                            MEDYA KAYIP
+                          </div>
+                        )}
                         {/* Sol & Sağ Kenar Kırpma (Edge Trim) Tutamaçları + Handle Limit Kırmızı Parlama */}
                         <div
                           data-testid={`trim-left-${c.id}`}

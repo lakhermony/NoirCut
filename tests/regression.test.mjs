@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 37
+const TOTAL_SUITES = 38
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -53,6 +53,7 @@ async function runAllTests() {
     join(ROOT, 'src/shared/timelineInvariants.ts'),
     join(ROOT, 'src/shared/projectSchemaMigration.ts'),
     join(ROOT, 'src/main/persistence/projectStorage.ts'),
+    join(ROOT, 'src/main/media/media-relink.ts'),
         join(ROOT, 'src/shared/timelineEditSolver.ts'),
         join(ROOT, 'src/shared/audioAutomation.ts'),
         join(ROOT, 'src/main/export/compileAudioFilterGraph.ts'),
@@ -2730,6 +2731,133 @@ async function runAllTests() {
     )
 
     console.log(`[PASS] 37/${TOTAL_SUITES} Undo/Redo Invariant Fuzz Testi (300 İşlem, ${committedSteps} Commit, Tam Undo & Redo Eşitliği)`)
+
+    // -------------------------------------------------------------------------
+    // 38. Media Relink (Partial Fingerprint, Klasör Tarama & Offline Güvenliği)
+    // -------------------------------------------------------------------------
+    const relinkMod = require(join(COMPILED_DIR, 'main/media/media-relink.js'))
+    const { computePartialFingerprint, scanFolderForMissingMedia } = relinkMod
+
+    const relinkTmpDir = join(TEMP_ROOT, 'media-relink-test')
+    const nestedDir = join(relinkTmpDir, 'footage', 'day2', 'cameraA')
+    const ignoredDir = join(relinkTmpDir, 'node_modules', 'fake')
+    mkdirSync(nestedDir, { recursive: true })
+    mkdirSync(ignoredDir, { recursive: true })
+
+    // 38.1 Küçük dosya (<128 KB) ve büyük dosya (>128 KB) + yeniden adlandırılmış kopya
+    const smallFile = join(relinkTmpDir, 'small_sfx.wav')
+    writeFileSync(smallFile, Buffer.from('NOIRCUT-SMALL-AUDIO-PAYLOAD-123456'))
+    const fpSmall = await computePartialFingerprint(smallFile)
+    assert.equal(fpSmall.fileSize, 34)
+    assert.equal(fpSmall.partialHash.length, 64)
+
+    const largeBuf = Buffer.alloc(200 * 1024, 0x2a)
+    largeBuf.write('HEAD-MARKER-NOIRCUT', 0)
+    largeBuf.write('TAIL-MARKER-NOIRCUT', largeBuf.length - 32)
+    const origLarge = join(relinkTmpDir, 'A001_C004.mp4')
+    const renamedLarge = join(nestedDir, 'REORDERED_SCENE_04.mp4')
+    writeFileSync(origLarge, largeBuf)
+    writeFileSync(renamedLarge, largeBuf)
+    const fpOrig = await computePartialFingerprint(origLarge)
+    const fpRenamed = await computePartialFingerprint(renamedLarge)
+    assert.equal(fpOrig.fileSize, 200 * 1024)
+    assert.equal(fpOrig.partialHash, fpRenamed.partialHash, 'Renamed identical file must have identical partialHash')
+
+    // Orijinal dosyayı silerek kayıp senaryosu oluştur
+    rmSync(origLarge)
+
+    // Güçlü aday (likely: hash yok, ad+boyut aynı) ve yalnızca isim adayı (name_only)
+    const legacyLikelyPath = join(nestedDir, 'B002_interview.mov')
+    writeFileSync(legacyLikelyPath, Buffer.alloc(4096, 0x55))
+    const nameOnlyPath = join(nestedDir, 'C003_broll.mp4')
+    writeFileSync(nameOnlyPath, Buffer.alloc(2048, 0x77))
+    // node_modules altındaki dosya taranmamalı
+    writeFileSync(join(ignoredDir, 'IGNORED_CLIP.mp4'), Buffer.alloc(1024, 0x99))
+
+    // 38.2 Alt klasöre taşınmış ve yeniden adlandırılmış dosyaları otomatik tarama
+    const scanRes = await scanFolderForMissingMedia(
+      [
+        {
+          id: 'm-exact',
+          path: '/old/drive/A001_C004.mp4',
+          name: 'A001_C004.mp4',
+          fileSize: fpOrig.fileSize,
+          partialHash: fpOrig.partialHash
+        },
+        {
+          id: 'm-likely',
+          path: '/old/drive/B002_interview.mov',
+          name: 'B002_interview.mov',
+          fileSize: 4096
+        },
+        {
+          id: 'm-name-only',
+          path: '/old/drive/C003_broll.mp4',
+          name: 'C003_broll.mp4',
+          fileSize: 99999
+        },
+        {
+          id: 'm-ignored',
+          path: '/old/drive/IGNORED_CLIP.mp4',
+          name: 'IGNORED_CLIP.mp4',
+          fileSize: 1024
+        }
+      ],
+      relinkTmpDir
+    )
+    assert.equal(scanRes.ok, true)
+    const exactMatch = scanRes.matches.find((m) => m.mediaId === 'm-exact')
+    const likelyMatch = scanRes.matches.find((m) => m.mediaId === 'm-likely')
+    const nameOnlyMatch = scanRes.matches.find((m) => m.mediaId === 'm-name-only')
+    const ignoredMatch = scanRes.matches.find((m) => m.mediaId === 'm-ignored')
+    assert.ok(exactMatch && exactMatch.confidence === 'exact' && exactMatch.matchedPath === renamedLarge)
+    assert.ok(likelyMatch && likelyMatch.confidence === 'likely' && likelyMatch.matchedPath === legacyLikelyPath)
+    assert.ok(nameOnlyMatch && nameOnlyMatch.confidence === 'name_only' && nameOnlyMatch.matchedPath === nameOnlyPath)
+    assert.equal(ignoredMatch, undefined, 'Ignored directories (node_modules) must be skipped')
+
+    // 38.3 Offline klip içeren proje timeline & invariant kontrollerini bozmadan açılır
+    const offlineProject = {
+      version: 1,
+      schemaVersion: 2,
+      savedAt: new Date().toISOString(),
+      activeMediaId: 'm-exact',
+      mediaRefs: [
+        {
+          id: 'm-exact',
+          path: '/missing/drive/A001_C004.mp4',
+          name: 'A001_C004.mp4',
+          fileSize: fpOrig.fileSize,
+          duration: 6,
+          partialHash: fpOrig.partialHash
+        }
+      ],
+      clips: [
+        {
+          id: 'clip-off-1',
+          mediaId: 'm-exact',
+          lane: 'V1',
+          name: 'A001_C004.mp4',
+          start: 0,
+          in: 0,
+          duration: 6,
+          gainDb: 0,
+          fadeIn: 0,
+          fadeOut: 0,
+          audioDetached: false
+        }
+      ],
+      lanes: { V1: { muted: false, solo: false, locked: false, syncLock: true } },
+      customLuts: {}
+    }
+    const offMig = migrateProjectData(offlineProject)
+    assert.equal(offMig.ok, true)
+    const offViolations = validateTimelineInvariants({
+      clips: offMig.project.clips,
+      lanes: offMig.project.lanes,
+      mediaIds: offMig.project.mediaRefs.map((r) => r.id)
+    })
+    assert.deepEqual(offViolations, [], 'Offline clip project must pass timeline invariants cleanly')
+    console.log(`[PASS] 38/${TOTAL_SUITES} Media Relink (Partial Hash, Alt Klasör Otomatik Eşleştirme & Offline Güvenliği)`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

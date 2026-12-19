@@ -5,15 +5,25 @@
 import { spawn } from 'child_process'
 import { createHash } from 'crypto'
 import { app, BrowserWindow, dialog, protocol } from 'electron'
-import { createReadStream, existsSync, mkdirSync, writeFileSync } from 'fs'
-import { mkdir, stat } from 'fs/promises'
+import { constants, createReadStream, existsSync, mkdirSync, writeFileSync } from 'fs'
+import { access, mkdir, stat } from 'fs/promises'
 import { tmpdir } from 'os'
-import { basename, extname, join, resolve } from 'path'
+import { basename, extname, isAbsolute, join, resolve } from 'path'
 import { synthesizeNoirSoundscapeWav } from '../../shared/foley-wav'
+import type { ProjectMediaRef } from '../../shared/project'
 import { NOIR_SOUNDSCAPE_PRESETS, type NoirSoundscapeId } from '../../shared/timeline'
-import type { ImportResult, MediaItem, PeaksResult, ProxyConfig, ProxyUpdate } from '../../shared/types'
+import type {
+  ImportResult,
+  MediaItem,
+  PeaksResult,
+  ProxyConfig,
+  ProxyUpdate,
+  RelinkApplyEntry,
+  RelinkApplyResult
+} from '../../shared/types'
 import { getEngineInfo } from '../engine/ffmpeg-engine'
 import { extractPeaks, makeThumbnail, probeMedia, type ProbeResult } from './media-probe'
+import { computePartialFingerprint } from './media-relink'
 
 export const MEDIA_SCHEME = 'noircut-media'
 export const VIDEO_EXTENSIONS = ['mp4', 'mov', 'mkv', 'webm']
@@ -580,9 +590,12 @@ export function startProxyGeneration(
   return job
 }
 
-async function buildItem(rawPath: string): Promise<MediaItem> {
+async function buildItem(rawPath: string, overrideId?: string): Promise<MediaItem> {
   const filePath = resolve(rawPath)
-  const info = await probeMedia(filePath)
+  const [info, fp] = await Promise.all([
+    probeMedia(filePath),
+    computePartialFingerprint(filePath).catch(() => null)
+  ])
   approvedPaths.add(filePath)
   const thumbnail =
     info.mediaKind === 'audio'
@@ -592,7 +605,7 @@ async function buildItem(rawPath: string): Promise<MediaItem> {
           info.mediaKind === 'image' ? 0 : Math.min(1, info.duration * 0.1),
           info.mediaKind === 'image'
         )
-  const id = createHash('sha1').update(filePath).digest('hex').slice(0, 12)
+  const id = overrideId || createHash('sha1').update(filePath).digest('hex').slice(0, 12)
   const needsProxy = info.mediaKind === 'video' ? checkNeedsProxy(filePath, info) : false
   const scaleTag =
     proxyResolutionScale === '1/8' ? 's8' : proxyResolutionScale === '1/4' ? 's4' : 's2'
@@ -612,7 +625,10 @@ async function buildItem(rawPath: string): Promise<MediaItem> {
     needsProxy,
     proxyState: hasCachedProxy ? 'ready' : needsProxy ? 'building' : 'none',
     proxyProgress: hasCachedProxy ? 1 : 0,
-    proxyUrl: hasCachedProxy ? mediaUrl(cachedProxyPath) : null
+    proxyUrl: hasCachedProxy ? mediaUrl(cachedProxyPath) : null,
+    fileSize: fp?.fileSize,
+    partialHash: fp?.partialHash,
+    isOffline: false
   }
   mediaRegistry.set(id, item)
 
@@ -622,10 +638,106 @@ async function buildItem(rawPath: string): Promise<MediaItem> {
   return item
 }
 
+export function buildOfflineMediaItem(ref: ProjectMediaRef, resolvedPath: string): MediaItem {
+  const item: MediaItem = {
+    id: ref.id,
+    path: resolvedPath,
+    name: ref.name || basename(resolvedPath) || ref.id,
+    mediaKind: ref.mediaKind ?? 'video',
+    duration: typeof ref.duration === 'number' && ref.duration > 0 ? ref.duration : 5,
+    width: 1920,
+    height: 1080,
+    codec: 'offline',
+    fps: 30,
+    hasAudio: false,
+    audioCodec: null,
+    thumbnail: null,
+    url: '',
+    needsProxy: false,
+    proxyState: 'none',
+    proxyProgress: 0,
+    proxyUrl: null,
+    fileSize: ref.fileSize,
+    partialHash: ref.partialHash,
+    isOffline: true
+  }
+  mediaRegistry.set(item.id, item)
+  return item
+}
+
+/**
+ * Proje açılışında tüm mediaRefs girdilerini `fs.promises.access` ile denetler.
+ * Bulunamayan dosyaları silmez; `isOffline: true` işaretli güvenli öğe döndürür.
+ */
+export async function importProjectMediaRefs(
+  refs: ProjectMediaRef[],
+  baseDir: string
+): Promise<{ items: MediaItem[]; errors: string[]; offlineCount: number }> {
+  const items: MediaItem[] = []
+  const errors: string[] = []
+  let offlineCount = 0
+
+  for (const ref of refs) {
+    if (ref.id.startsWith('sfx-')) {
+      const presetId = ref.id.slice(4) as NoirSoundscapeId
+      items.push(ensureSoundscapeItemSync(presetId))
+      continue
+    }
+    if (!ref.path) continue
+    const resolvedPath = isAbsolute(ref.path) ? ref.path : resolve(baseDir, ref.path)
+    let accessible = false
+    try {
+      await access(resolvedPath, constants.R_OK)
+      accessible = true
+    } catch {
+      accessible = false
+    }
+
+    if (!accessible) {
+      offlineCount++
+      items.push(buildOfflineMediaItem(ref, resolvedPath))
+      errors.push(`Kayıp medya: ${ref.name || basename(resolvedPath)} (${resolvedPath})`)
+      continue
+    }
+
+    try {
+      items.push(await buildItem(resolvedPath, ref.id))
+    } catch (e) {
+      offlineCount++
+      items.push(buildOfflineMediaItem(ref, resolvedPath))
+      errors.push(`${basename(resolvedPath)}: ${(e as Error).message}`)
+    }
+  }
+
+  return { items, errors, offlineCount }
+}
+
+/**
+ * Onaylanan relink eşleşmelerini uygular: peaks/proxy önbelleğini temizler,
+ * aynı mediaId ile yeni yoldan MediaItem üretir (`isOffline: false`).
+ */
+export async function applyMediaRelink(entries: RelinkApplyEntry[]): Promise<RelinkApplyResult> {
+  const updatedItems: MediaItem[] = []
+  const errors: string[] = []
+  for (const entry of entries) {
+    if (!entry.mediaId || !entry.newPath) continue
+    try {
+      await access(entry.newPath, constants.R_OK)
+      peaksCache.delete(entry.mediaId)
+      proxyJobs.delete(entry.mediaId)
+      const rebuilt = await buildItem(entry.newPath, entry.mediaId)
+      updatedItems.push(rebuilt)
+    } catch (e) {
+      errors.push(`${entry.newPath}: ${(e as Error).message}`)
+    }
+  }
+  return { ok: errors.length === 0 || updatedItems.length > 0, updatedItems, errors }
+}
+
 /** İlgili medyanın gerçek ses dalgası tepe değerlerini döndürür (önbellekli). */
 export async function getPeaksForMedia(mediaId: string): Promise<PeaksResult | null> {
   const item = mediaRegistry.get(mediaId)
-  if (!item) return null
+  if (!item || item.isOffline) return null
   if (!item.hasAudio) {
     return { peaks: new Uint8Array(Math.max(1, Math.ceil(item.duration * 50))), perSecond: 50 }
   }

@@ -108,7 +108,12 @@ const api: NoirCutApi = {
   gradeListSavedLuts: () => ipcRenderer.invoke('grade:listSavedLuts'),
   gradeReadCubeLut: (storedPath) => ipcRenderer.invoke('grade:readCubeLut', storedPath),
   listProjectBackups: (projectPath) => ipcRenderer.invoke('project:list-backups', projectPath),
-  restoreProjectBackup: (backupPath) => ipcRenderer.invoke('project:restore-backup', backupPath)
+  restoreProjectBackup: (backupPath) => ipcRenderer.invoke('project:restore-backup', backupPath),
+  relinkSelectFolder: () => ipcRenderer.invoke('relink:selectFolder'),
+  relinkScanFolder: (missingMediaList, rootFolderPath) =>
+    ipcRenderer.invoke('relink:scanFolder', { missingMediaList, rootFolderPath }),
+  relinkSelectFile: (defaultName) => ipcRenderer.invoke('relink:selectFile', defaultName),
+  relinkApply: (entries) => ipcRenderer.invoke('relink:apply', entries)
 }
 
 contextBridge.exposeInMainWorld('noircut', api)

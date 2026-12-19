@@ -18,6 +18,11 @@ import type {
 export interface ProjectMediaRef {
   id: string
   path: string
+  name?: string
+  fileSize?: number
+  duration?: number
+  partialHash?: string
+  mediaKind?: 'video' | 'audio' | 'image'
 }
 
 export interface NoirCutProject {

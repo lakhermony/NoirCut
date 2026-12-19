@@ -74,6 +74,52 @@ export interface MediaItem {
   /** 0..1 */
   proxyProgress: number
   proxyUrl: string | null
+  /** Dosya boyutu (byte) — kayıp medya eşleştirmesi için */
+  fileSize?: number
+  /** İlk 64KB + son 64KB + fileSize hızlı SHA-256 parmak izi */
+  partialHash?: string
+  /** Diskte bulunamayan medya dosyası için çökmesiz offline bayrağı */
+  isOffline?: boolean
+}
+
+export interface MissingMediaTarget {
+  id: string
+  path: string
+  name: string
+  fileSize?: number
+  duration?: number
+  partialHash?: string
+  mediaKind?: MediaKind
+}
+
+export type RelinkMatchConfidence = 'exact' | 'likely' | 'name_only'
+
+export interface RelinkMatchCandidate {
+  mediaId: string
+  confidence: RelinkMatchConfidence
+  matchedPath: string
+  matchedName: string
+  fileSize: number
+  partialHash?: string
+}
+
+export interface RelinkScanResult {
+  ok: boolean
+  rootFolderPath: string
+  scannedFiles: number
+  matches: RelinkMatchCandidate[]
+  error?: string
+}
+
+export interface RelinkApplyEntry {
+  mediaId: string
+  newPath: string
+}
+
+export interface RelinkApplyResult {
+  ok: boolean
+  updatedItems: MediaItem[]
+  errors: string[]
 }
 
 export interface ProxyUpdate {
@@ -410,4 +456,11 @@ export interface NoirCutApi {
     }>
   >
   restoreProjectBackup?: (backupPath: string) => Promise<ProjectLoadResult>
+  relinkSelectFolder?: () => Promise<string | null>
+  relinkScanFolder?: (
+    missingMediaList: MissingMediaTarget[],
+    rootFolderPath: string
+  ) => Promise<RelinkScanResult>
+  relinkSelectFile?: (defaultName?: string) => Promise<string | null>
+  relinkApply?: (entries: RelinkApplyEntry[]) => Promise<RelinkApplyResult>
 }

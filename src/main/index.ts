@@ -12,7 +12,12 @@ import {
   saveProjectAtomic
 } from './persistence/projectStorage'
 import type { ExportRequest, NoirSoundscapeId } from '../shared/timeline'
-import type { AsrGenerateRequest, AsrModelId } from '../shared/types'
+import type {
+  AsrGenerateRequest,
+  AsrModelId,
+  MissingMediaTarget,
+  RelinkApplyEntry
+} from '../shared/types'
 import {
   cancelActiveAsr,
   generateTimelineSubtitles,
@@ -28,19 +33,25 @@ import {
 } from './export/export-service'
 import { probeHardwareEncoders } from './export/hw-probe'
 import {
+  applyMediaRelink,
+  AUDIO_EXTENSIONS,
   ensureSoundscapeItemSync,
   generateBatchProxies,
   getMediaItem,
   getPeaksForMedia,
   getProxyConfig,
+  IMAGE_EXTENSIONS,
   importFromDialog,
   importPaths,
+  importProjectMediaRefs,
   reconnectMediaItem,
   registerMediaProtocol,
   registerMediaScheme,
   selectProxyDirectory,
-  setProxyConfig
+  setProxyConfig,
+  VIDEO_EXTENSIONS
 } from './media/media-service'
+import { scanFolderForMissingMedia } from './media/media-relink'
 import {
   dismissAutosaveRecovery,
   getAutosaveStatus,
@@ -474,23 +485,12 @@ app.whenReady().then(async () => {
       await savePreMigrationBackup(filePath, rawText, mig.fromVersion, mig.toVersion)
     }
     const project = mig.project
-    const regularPaths: string[] = []
-    const sfxItems = []
     const baseDir = filePath ? dirname(filePath) : process.cwd()
-    for (const r of project.mediaRefs ?? []) {
-      if (r.id.startsWith('sfx-')) {
-        const presetId = r.id.slice(4) as NoirSoundscapeId
-        sfxItems.push(ensureSoundscapeItemSync(presetId))
-      } else if (r.path) {
-        regularPaths.push(isAbsolute(r.path) ? r.path : resolve(baseDir, r.path))
-      }
-    }
-    const imported =
-      regularPaths.length > 0 ? await importPaths(regularPaths) : { items: [], errors: [] }
+    const imported = await importProjectMediaRefs(project.mediaRefs ?? [], baseDir)
     return {
       ok: true,
       project,
-      mediaItems: [...imported.items, ...sfxItems],
+      mediaItems: imported.items,
       mediaErrors: imported.errors,
       path: filePath
     }
@@ -514,6 +514,49 @@ app.whenReady().then(async () => {
     const restored = await restoreProjectBackup(backupPath)
     if (!restored.ok) return { ok: false, error: restored.error }
     return await hydrateProject(restored.project, undefined, restored.raw)
+  })
+
+  ipcMain.handle('relink:selectFolder', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const opts: Electron.OpenDialogOptions = {
+      title: 'Kayıp Medya Klasörü Seç',
+      properties: ['openDirectory']
+    }
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    if (res.canceled || res.filePaths.length === 0) return null
+    return res.filePaths[0]
+  })
+
+  ipcMain.handle(
+    'relink:scanFolder',
+    async (_e, args: { missingMediaList: MissingMediaTarget[]; rootFolderPath: string }) => {
+      if (!args?.rootFolderPath) {
+        return { ok: false, rootFolderPath: '', scannedFiles: 0, matches: [], error: 'Geçersiz klasör yolu.' }
+      }
+      return scanFolderForMissingMedia(args.missingMediaList ?? [], args.rootFolderPath)
+    }
+  )
+
+  ipcMain.handle('relink:selectFile', async (e, defaultName?: string) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const opts: Electron.OpenDialogOptions = {
+      title: defaultName ? `Kayıp Medyayı Seç: ${defaultName}` : 'Kayıp Medya Dosyası Seç',
+      properties: ['openFile'],
+      filters: [
+        {
+          name: 'Tüm Desteklenen Medya',
+          extensions: [...VIDEO_EXTENSIONS, ...AUDIO_EXTENSIONS, ...IMAGE_EXTENSIONS]
+        },
+        { name: 'Tüm Dosyalar', extensions: ['*'] }
+      ]
+    }
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    if (res.canceled || res.filePaths.length === 0) return null
+    return res.filePaths[0]
+  })
+
+  ipcMain.handle('relink:apply', async (_e, entries: RelinkApplyEntry[]) => {
+    return applyMediaRelink(entries ?? [])
   })
 
   ipcMain.handle('project:load', async (e) => {
