@@ -4,7 +4,6 @@ import type { Lut3D } from '../../../../shared/lut'
 import {
   applyNoirLookToGrade,
   cloneNoirFilmConfig,
-  NOIR_LOOK_CATEGORIES,
   NOIR_LOOKS,
   type NoirLookCategory,
   type NoirLookDefinition,
@@ -18,6 +17,8 @@ export default function NoirLookLibrary({
   customPresets,
   favoriteIds,
   videoEl,
+  searchQuery,
+  categoryPreset = 'ALL',
   onToggleFavorite,
   onPreviewLook,
   onApplyLook,
@@ -29,15 +30,17 @@ export default function NoirLookLibrary({
   customPresets: NoirLookPreset[]
   favoriteIds: string[]
   videoEl?: HTMLVideoElement | null
+  searchQuery?: string
+  categoryPreset?: 'ALL' | 'NOIR' | 'FAVORITES'
   onToggleFavorite: (id: string) => void
   onPreviewLook: (previewGrade: ColorGrade | null) => void
   onApplyLook: (nextGrade: ColorGrade) => void
   onApplyLookToTimeline?: (nextGrade: ColorGrade) => void
   onImportLut: () => void
 }) {
-  const [selectedCategory, setSelectedCategory] = useState<NoirLookCategory | 'ALL' | 'FAVORITES'>('ALL')
-  const [search, setSearch] = useState('')
-  const [previewingId, setPreviewingId] = useState<string | null>(null)
+  const [internalCategory] = useState<NoirLookCategory | 'ALL' | 'FAVORITES'>('ALL')
+  const [internalSearch] = useState('')
+  const effectiveSearch = searchQuery !== undefined ? searchQuery : internalSearch
 
   const customAsLooks = useMemo<NoirLookDefinition[]>(
     () =>
@@ -46,7 +49,13 @@ export default function NoirLookLibrary({
         name: p.name,
         category: p.category || 'Custom Looks',
         description: p.description || 'Kullanıcı tarafından oluşturulan Noir Look',
-        characteristics: ['Özel Kayıt', p.grade.lutId ? '3D LUT' : 'Grading', p.grade.noirFilm?.filmEmulation?.enabled ? p.grade.noirFilm.filmEmulation.format : 'Renk'],
+        characteristics: [
+          'Özel Kayıt',
+          p.grade.lutId ? '3D LUT' : 'Grading',
+          p.grade.noirFilm?.filmEmulation?.enabled
+            ? p.grade.noirFilm.filmEmulation.format
+            : 'Renk'
+        ],
         swatches: p.swatches,
         gradePatch: p.grade,
         noirFilm: p.grade.noirFilm ?? {}
@@ -75,13 +84,25 @@ export default function NoirLookLibrary({
   )
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
+    const q = effectiveSearch.trim().toLowerCase()
     return allLooks.filter((look) => {
-      if (selectedCategory === 'FAVORITES' && !favoriteIds.includes(look.id)) return false
+      if (categoryPreset === 'FAVORITES' && !favoriteIds.includes(look.id)) return false
+      if (categoryPreset === 'NOIR') {
+        const catLow = look.category.toLowerCase()
+        const nameLow = look.name.toLowerCase()
+        const isNoir =
+          catLow.includes('noir') ||
+          catLow.includes('thriller') ||
+          catLow.includes('monochrome') ||
+          catLow.includes('dark') ||
+          nameLow.includes('noir') ||
+          nameLow.includes('shadow')
+        if (!isNoir) return false
+      }
       if (
-        selectedCategory !== 'ALL' &&
-        selectedCategory !== 'FAVORITES' &&
-        look.category !== selectedCategory
+        internalCategory !== 'ALL' &&
+        internalCategory !== 'FAVORITES' &&
+        look.category !== internalCategory
       ) {
         return false
       }
@@ -93,7 +114,7 @@ export default function NoirLookLibrary({
         look.characteristics.some((c) => c.toLowerCase().includes(q))
       )
     })
-  }, [allLooks, selectedCategory, search, favoriteIds])
+  }, [allLooks, categoryPreset, internalCategory, effectiveSearch, favoriteIds])
 
   const buildLookGrade = (look: NoirLookDefinition): ColorGrade => {
     const customMatch = customPresets.find((p) => p.id === look.id)
@@ -111,204 +132,109 @@ export default function NoirLookLibrary({
   }
 
   const activeLookId = grade.noirFilm?.activeLookId ?? null
+  const displayIntensity = Math.round(grade.noirFilm?.lookIntensity ?? 80)
 
   return (
-    <div data-testid="noirfilm-looks-library" className="flex min-h-0 flex-1 flex-col gap-2.5">
-      {/* Arama + .cube İçe Aktar + Önizleme Sıfırla */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-1 items-center gap-2">
-          <input
-            data-testid="noirfilm-look-search"
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Sinematik görünüm ara (ör. 35mm, Noir, Teal, Vintage...)"
-            className="h-7 w-full max-w-[320px] rounded-full border border-[#343943] bg-[#1B1E24] px-3 text-[10.5px] text-[#F1F2EE] placeholder-[#9298A3] outline-none transition-colors focus:border-[var(--accent)]"
-          />
-          {previewingId && (
-            <button
-              type="button"
-              onClick={() => {
-                setPreviewingId(null)
-                onPreviewLook(null)
-              }}
-              className="rounded-full bg-[#242830] px-2.5 py-1 text-[9.5px] font-medium text-[var(--accent)]"
-            >
-              Önizlemeyi Kapat
-            </button>
-          )}
-        </div>
-
-        <button
-          type="button"
-          data-testid="noirfilm-import-cube-btn"
-          onClick={onImportLut}
-          className="rounded-full bg-[#242830] px-3 py-1 text-[10px] font-semibold text-[#F1F2EE] transition-colors hover:bg-[#292E36] hover:text-[var(--accent)]"
-        >
-          + .cube LUT İçe Aktar
-        </button>
-      </div>
-
-      {/* 12 Kategori Yüzen Hap Sekmeleri */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-        <button
-          type="button"
-          onClick={() => setSelectedCategory('ALL')}
-          className={`shrink-0 rounded-full px-3 py-1 text-[9.5px] font-semibold transition-all ${
-            selectedCategory === 'ALL'
-              ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-              : 'bg-[#242830] text-[#9298A3] hover:text-[#F1F2EE]'
-          }`}
-        >
-          Tümü ({allLooks.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setSelectedCategory('FAVORITES')}
-          className={`shrink-0 rounded-full px-3 py-1 text-[9.5px] font-semibold transition-all ${
-            selectedCategory === 'FAVORITES'
-              ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-              : 'bg-[#242830] text-[#9298A3] hover:text-[#F1F2EE]'
-          }`}
-        >
-          ★ Favoriler ({favoriteIds.length})
-        </button>
-        {NOIR_LOOK_CATEGORIES.map((cat) => {
-          const active = selectedCategory === cat
-          return (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => setSelectedCategory(cat)}
-              className={`shrink-0 rounded-full px-3 py-1 text-[9.5px] font-medium transition-all ${
-                active
-                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
-                  : 'bg-[#242830] text-[#9298A3] hover:bg-[#292E36] hover:text-[#F1F2EE]'
-              }`}
-            >
-              {cat}
-            </button>
-          )
-        })}
-      </div>
-
-      {/* Görünüm Kartları Izgarası */}
-      <div className="grid min-h-0 flex-1 grid-cols-3 gap-2.5 overflow-y-auto pr-1">
+    <div data-testid="noirfilm-looks-library" className="flex min-h-0 flex-1 flex-col">
+      {/* Geniş & Ferah Görsel Önizleme Kart Izgarası */}
+      <div className="grid min-h-0 flex-1 grid-cols-2 content-start gap-3 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
         {filtered.map((look) => {
           const isActive = activeLookId === look.id
           const isFav = favoriteIds.includes(look.id)
           const lookGrade = buildLookGrade(look)
+          const isLutBased = Boolean(look.gradePatch?.lutId) || look.id.startsWith('lut-look-')
 
           return (
             <div
               key={look.id}
+              role="button"
+              tabIndex={0}
               data-testid={`noir-look-card-${look.id}`}
-              onMouseEnter={() => {
-                setPreviewingId(look.id)
-                onPreviewLook(lookGrade)
-              }}
-              onMouseLeave={() => {
-                setPreviewingId(null)
+              onClick={() => {
                 onPreviewLook(null)
+                onApplyLook(lookGrade)
               }}
-              className={`inner-card group flex flex-col justify-between gap-2 p-2.5 transition-all duration-150 ${
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  onPreviewLook(null)
+                  onApplyLook(lookGrade)
+                }
+              }}
+              onDoubleClick={() => {
+                if (onApplyLookToTimeline) {
+                  onPreviewLook(null)
+                  onApplyLookToTimeline(lookGrade)
+                }
+              }}
+              onMouseEnter={() => onPreviewLook(lookGrade)}
+              onMouseLeave={() => onPreviewLook(null)}
+              title={`${look.name} — ${look.description} (Tıkla: Uygula${onApplyLookToTimeline ? ' · Çift Tık: Tüm Timeline' : ''})`}
+              className={`group flex cursor-pointer flex-col overflow-hidden rounded-[12px] border text-left transition-all duration-150 ${
                 isActive
-                  ? 'border border-[var(--accent)] bg-[#292E36] shadow-[0_0_16px_var(--accent-glow)]'
-                  : 'border border-[#343943]/60 bg-[#1B1E24] hover:border-[#9298A3]/40 hover:bg-[#242830]'
+                  ? 'border-[var(--accent)] bg-[#1D2129] ring-1 ring-[var(--accent)]/40 shadow-[0_0_16px_var(--accent-glow)]'
+                  : 'border-white/[0.08] bg-[#181B21] hover:border-white/25 hover:bg-[#1E222A]'
               }`}
             >
-              {/* Gerçek Matematiksel Önizleme Küçük Resmi */}
-              <div className="relative h-[74px] w-full overflow-hidden rounded-[10px] bg-[#101114]">
+              {/* Sinematik 16:10 Önizleme Alanı */}
+              <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#0E1014]">
                 <LookThumbnailCanvas
                   grade={lookGrade}
                   customLuts={customLuts}
                   videoEl={videoEl}
+                  splitPreview
+                  className="transition-transform duration-300 group-hover:scale-[1.03]"
                 />
-                <div className="absolute inset-x-1.5 top-1.5 flex items-center justify-between">
-                  <span className="rounded-full bg-[#101114]/80 px-2 py-0.5 text-[8px] font-medium text-[#F1F2EE] backdrop-blur-sm">
-                    {look.category}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      onToggleFavorite(look.id)
-                    }}
-                    title={isFav ? 'Favorilerden çıkar' : 'Favorilere ekle'}
-                    className={`rounded-full bg-[#101114]/80 px-1.5 py-0.5 text-[10px] transition-transform hover:scale-110 ${
-                      isFav ? 'text-[var(--accent)]' : 'text-[#9298A3]'
-                    }`}
-                  >
-                    {isFav ? '★' : '☆'}
-                  </button>
-                </div>
-                <div className="pointer-events-none absolute bottom-1.5 right-1.5 flex h-2 w-8 overflow-hidden rounded-full border border-white/20">
-                  {look.swatches.map((sw, idx) => (
-                    <span key={idx} className="flex-1" style={{ backgroundColor: sw }} />
-                  ))}
-                </div>
-              </div>
 
-              {/* İsim + Açıklama + Karakteristikler */}
-              <div className="space-y-1">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="truncate text-[10.5px] font-semibold text-[#F1F2EE]">
-                    {look.name}
-                  </span>
-                </div>
-                <p className="line-clamp-2 text-[9px] leading-snug text-[#9298A3]">
-                  {look.description}
-                </p>
-                <div className="flex flex-wrap gap-1 pt-0.5">
-                  {look.characteristics.slice(0, 3).map((ch) => (
-                    <span
-                      key={ch}
-                      className="rounded-full bg-[#242830] px-1.5 py-0.5 text-[8px] text-[#9298A3]"
-                    >
-                      {ch}
-                    </span>
-                  ))}
-                </div>
-              </div>
+                {/* Sol Üst: Format Rozeti */}
+                <span className="pointer-events-none absolute left-2 top-2 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold tracking-wide text-white/90 backdrop-blur-sm">
+                  {isLutBased ? '3D LUT / .cube' : 'LOOK'}
+                </span>
 
-              {/* Uygula Butonları */}
-              <div className="flex items-center gap-1.5 pt-0.5">
+                {/* Sağ Üst: Favori Kalp İkonu */}
                 <button
                   type="button"
-                  data-testid={`apply-look-${look.id}`}
-                  onClick={() => {
-                    onPreviewLook(null)
-                    onApplyLook(lookGrade)
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onToggleFavorite(look.id)
                   }}
-                  className={`flex-1 rounded-full py-1 text-[9.5px] font-semibold transition-all ${
-                    isActive
-                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                      : 'bg-[#292E36] text-[#F1F2EE] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]'
+                  title={isFav ? 'Favorilerden çıkar' : 'Favorilere ekle'}
+                  className={`absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-[11px] backdrop-blur-sm transition hover:scale-110 hover:bg-black/80 ${
+                    isFav ? 'text-[var(--accent)]' : 'text-white/65 hover:text-white'
                   }`}
                 >
-                  {isActive ? 'Aktif Görünüm' : 'Klibe Uygula'}
+                  {isFav ? '♥' : '♡'}
                 </button>
-                {onApplyLookToTimeline && (
-                  <button
-                    type="button"
-                    title="Tüm Timeline Kliplerine Uygula"
-                    onClick={() => {
-                      onPreviewLook(null)
-                      onApplyLookToTimeline(lookGrade)
-                    }}
-                    className="rounded-full bg-[#242830] px-2.5 py-1 text-[9px] font-medium text-[#9298A3] transition-colors hover:bg-[#292E36] hover:text-[#F1F2EE]"
-                  >
-                    Tümü
-                  </button>
-                )}
+
+                {/* Sol Alt: Yoğunluk Yüzdesi */}
+                <span className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-white/90 backdrop-blur-sm">
+                  {displayIntensity}%
+                </span>
+              </div>
+
+              {/* Alt Tipografi: Başlık + Tek Satır Açıklama */}
+              <div className="flex flex-col gap-0.5 px-2.5 py-2">
+                <div className="truncate text-[11px] font-semibold text-[#F1F2EE]">
+                  {look.name}
+                </div>
+                <div className="truncate text-[9.5px] text-[#8E95A2]">
+                  {look.description}
+                </div>
               </div>
             </div>
           )
         })}
 
         {filtered.length === 0 && (
-          <div className="col-span-3 flex h-32 items-center justify-center rounded-[13px] border border-dashed border-[#343943] text-[11px] text-[#9298A3]">
-            Arama veya kategori kriterine uygun Noir Look bulunamadı.
+          <div className="col-span-full flex h-36 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-white/10 text-[11px] text-[#9298A3]">
+            <span>Arama veya kategori kriterine uygun Noir Look bulunamadı.</span>
+            <button
+              type="button"
+              onClick={onImportLut}
+              className="rounded-full bg-white/10 px-3 py-1 text-[10px] font-semibold text-white hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+            >
+              + .cube / Look İçe Aktar
+            </button>
           </div>
         )}
       </div>

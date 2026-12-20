@@ -21,6 +21,7 @@ import ColorCurvesEditor from './ColorCurvesEditor'
 import { HoneycombColorWheels } from './ColorWheel'
 import type { OverlayVisualLayer, VideoSlot } from '../hooks/usePlayer'
 import Monitor from './Monitor'
+import LookThumbnailCanvas from './noirfilm/LookThumbnailCanvas'
 import NoirFilmPanel from './noirfilm/NoirFilmPanel'
 import {
   LookComparisonFullscreenModal,
@@ -219,6 +220,26 @@ export default function GradeWorkspace({
   const [compareWipe, setCompareWipe] = useState(50)
   const [fullscreenCompareOpen, setFullscreenCompareOpen] = useState(false)
   const [stillsCollapsed, setStillsCollapsed] = useState(false)
+  const [lutFavoriteIds, setLutFavoriteIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('noircut.lut.favorites.v1')
+      return raw ? (JSON.parse(raw) as string[]) : []
+    } catch {
+      return []
+    }
+  })
+
+  const toggleLutFavorite = (id: string) => {
+    setLutFavoriteIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+      try {
+        localStorage.setItem('noircut.lut.favorites.v1', JSON.stringify(next))
+      } catch {
+        // yoksay
+      }
+      return next
+    })
+  }
 
   const displayGrade = previewGrade ?? grade
   const allLuts = [...BUILTIN_LUTS, ...customLuts]
@@ -432,7 +453,7 @@ export default function GradeWorkspace({
       </div>
 
       {studioMode === 'noirfilm' ? (
-        <div className="flex h-[340px] shrink-0 overflow-hidden">
+        <div className="flex h-[352px] shrink-0 overflow-hidden">
           <NoirFilmPanel
             grade={grade}
             customLuts={customLuts}
@@ -453,20 +474,20 @@ export default function GradeWorkspace({
         /* GENİŞ EKRAN LUT KÜTÜPHANESİ & ŞABLON GALERİSİ */
         <section
           data-testid="lut-library-panel"
-          className="glass flex h-[340px] shrink-0 flex-col gap-2.5 overflow-hidden p-3.5"
+          className="flex h-[352px] shrink-0 flex-col gap-2.5 overflow-hidden rounded-[16px] border border-white/[0.07] bg-[#121316]/95 p-3.5"
         >
           {/* Üst Kontrol ve Filtre Barı */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             {/* Sol: Kategori Filtre Hapları */}
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 data-testid="grade-cat-ALL"
                 onClick={() => setPresetCategory('ALL')}
-                className={`rounded-full px-2.5 py-1 text-[9px] font-semibold transition ${
+                className={`rounded-full px-3 py-1 text-[10px] font-semibold transition ${
                   presetCategory === 'ALL'
-                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-[0_0_8px_var(--accent-glow)]'
-                    : 'bg-white/[0.05] text-white/65 hover:bg-white/[0.1] hover:text-white'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-[0_0_10px_var(--accent-glow)]'
+                    : 'bg-white/[0.05] text-[#9BA1AE] hover:bg-white/[0.1] hover:text-white'
                 }`}
               >
                 Tümü
@@ -487,10 +508,10 @@ export default function GradeWorkspace({
                     data-testid={`grade-cat-${cat}`}
                     onClick={() => setPresetCategory(cat)}
                     title={cat}
-                    className={`rounded-full px-2.5 py-1 text-[9px] font-semibold transition ${
+                    className={`rounded-full px-3 py-1 text-[10px] font-semibold transition ${
                       presetCategory === cat
-                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-[0_0_8px_var(--accent-glow)]'
-                        : 'bg-white/[0.05] text-white/65 hover:bg-white/[0.1] hover:text-white'
+                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-[0_0_10px_var(--accent-glow)]'
+                        : 'bg-white/[0.05] text-[#9BA1AE] hover:bg-white/[0.1] hover:text-white'
                     }`}
                   >
                     {shortLabel}
@@ -501,24 +522,33 @@ export default function GradeWorkspace({
                 type="button"
                 data-testid="grade-cat-CUSTOM"
                 onClick={() => setPresetCategory('CUSTOM')}
-                className={`rounded-full px-2.5 py-1 text-[9px] font-semibold transition ${
+                className={`rounded-full px-3 py-1 text-[10px] font-semibold transition ${
                   presetCategory === 'CUSTOM'
-                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-[0_0_8px_var(--accent-glow)]'
-                    : 'bg-white/[0.05] text-white/65 hover:bg-white/[0.1] hover:text-white'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-[0_0_10px_var(--accent-glow)]'
+                    : 'bg-white/[0.05] text-[#9BA1AE] hover:bg-white/[0.1] hover:text-white'
                 }`}
               >
                 Özel .cube ({customLuts.length})
               </button>
             </div>
 
-            {/* Sağ: Tür Seçimi + Arama + + .cube Yükle */}
+            {/* Sağ: Arama + Tür Seçimi + + .cube Yükle */}
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-0.5 rounded-full bg-[var(--bg-elevated,#292E36)] p-0.5">
+              <input
+                type="text"
+                data-testid="lut-search-input"
+                value={lutSearch}
+                onChange={(e) => setLutSearch(e.target.value)}
+                placeholder="LUT veya şablon ara..."
+                className="h-7 w-44 rounded-full border border-white/[0.1] bg-[#181B21] px-3 text-[10.5px] text-white placeholder:text-[#7B8291] outline-none transition focus:border-[var(--accent)]"
+              />
+
+              <div className="flex items-center gap-0.5 rounded-full border border-white/[0.07] bg-[#181B21] p-0.5">
                 {(
                   [
                     ['all', 'Hepsi'],
-                    ['presets', `Şablonlar (${COLOR_GRADE_PRESETS.length})`],
-                    ['luts', `3D LUT (${allLuts.length})`]
+                    ['presets', 'Şablonlar'],
+                    ['luts', '3D LUT']
                   ] as const
                 ).map(([tId, tLbl]) => (
                   <button
@@ -526,10 +556,10 @@ export default function GradeWorkspace({
                     type="button"
                     data-testid={`grade-tab-${tId}`}
                     onClick={() => setLutLibraryType(tId)}
-                    className={`rounded-full px-2.5 py-0.5 text-[9px] font-semibold transition ${
+                    className={`rounded-full px-2.5 py-0.5 text-[9.5px] font-semibold transition ${
                       lutLibraryType === tId
-                        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                        : 'text-white/60 hover:text-white'
+                        ? 'bg-white/[0.14] text-white'
+                        : 'text-[#8E95A2] hover:text-white'
                     }`}
                   >
                     {tLbl}
@@ -537,33 +567,26 @@ export default function GradeWorkspace({
                 ))}
               </div>
 
-              <input
-                type="text"
-                data-testid="lut-search-input"
-                value={lutSearch}
-                onChange={(e) => setLutSearch(e.target.value)}
-                placeholder="LUT veya şablon ara…"
-                className="w-40 rounded-full border border-[color:var(--border-subtle)] bg-black/35 px-3 py-1 text-[10px] text-white placeholder:text-white/35 outline-none transition focus:border-[var(--accent)]"
-              />
-
               <button
                 type="button"
                 data-testid="import-lut-btn"
                 onClick={onImportLut}
                 title="Bilgisayardan .cube 3D LUT içe aktar"
-                className="rounded-full bg-[var(--accent)] px-3 py-1 text-[9.5px] font-bold text-[var(--accent-fg)] shadow-[0_2px_10px_var(--accent-glow)] transition hover:brightness-110 active:scale-95"
+                className="h-7 rounded-full bg-[var(--accent)] px-3.5 text-[10px] font-bold text-[var(--accent-fg)] shadow-[0_2px_10px_var(--accent-glow)] transition hover:brightness-110 active:scale-95"
               >
                 + .cube Yükle
               </button>
             </div>
           </div>
 
-          {/* 4 Yan Yana Sinematik Efekt & LUT Yoğunluğu Kaydırıcıları */}
-          <div className="soft-card grid shrink-0 grid-cols-2 gap-4 px-3.5 py-2 md:grid-cols-4">
-            <div className="space-y-1">
-              <div className="flex justify-between text-[9.5px] text-white/65">
-                <span>LUT Yoğunluğu</span>
-                <span className="font-mono text-[9px] text-[var(--accent)]">
+          {/* 4 Yan Yana Minimalist Kaydırıcı Satırı */}
+          <div className="grid shrink-0 grid-cols-2 gap-2.5 lg:grid-cols-4">
+            <div className="flex flex-col gap-1.5 rounded-[11px] border border-white/[0.06] bg-[#181B21] px-3 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-[9.5px] font-semibold text-[#9BA1AE]">
+                  LUT Yoğunluğu
+                </span>
+                <span className="font-mono text-[10px] font-bold text-[#F1F2EE]">
                   {Math.round(grade.lutIntensity)}%
                 </span>
               </div>
@@ -576,79 +599,134 @@ export default function GradeWorkspace({
                 disabled={!grade.lutId}
                 value={grade.lutIntensity}
                 onChange={(e) => onGrade({ ...grade, lutIntensity: parseFloat(e.target.value) })}
-                className="w-full disabled:opacity-35"
+                className="h-1.5 w-full cursor-pointer appearance-none rounded-full outline-none disabled:opacity-35"
                 style={{
-                  background: `linear-gradient(90deg, var(--accent) 0%, var(--accent) ${lutPct}%, rgba(255,255,255,0.08) ${lutPct}%, rgba(255,255,255,0.08) 100%)`
+                  background: `linear-gradient(90deg, var(--accent) 0%, var(--accent) ${lutPct}%, rgba(255,255,255,0.12) ${lutPct}%, rgba(255,255,255,0.12) 100%)`
                 }}
               />
             </div>
 
-            <CompactSlider
-              label="Film Grain (35mm)"
-              testId="grade-film-grain-slider"
-              value={grade.filmGrain ?? 0}
-              min={0}
-              max={100}
-              step={1}
-              defaultValue={0}
-              unit="%"
-              onChange={(filmGrain) => onGrade({ ...grade, filmGrain })}
-            />
+            <div className="flex flex-col gap-1.5 rounded-[11px] border border-white/[0.06] bg-[#181B21] px-3 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-[9.5px] font-semibold text-[#9BA1AE]">
+                  Film Grain (35mm)
+                </span>
+                <span className="font-mono text-[10px] font-bold text-[#F1F2EE]">
+                  {Math.round(grade.filmGrain ?? 0)}%
+                </span>
+              </div>
+              <input
+                data-testid="grade-film-grain-slider"
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={grade.filmGrain ?? 0}
+                onChange={(e) => onGrade({ ...grade, filmGrain: parseFloat(e.target.value) })}
+                className="h-1.5 w-full cursor-pointer appearance-none rounded-full outline-none"
+                style={{
+                  background: `linear-gradient(90deg, var(--accent) 0%, var(--accent) ${grade.filmGrain ?? 0}%, rgba(255,255,255,0.12) ${grade.filmGrain ?? 0}%, rgba(255,255,255,0.12) 100%)`
+                }}
+              />
+            </div>
 
-            <CompactSlider
-              label="Halation (Kırmızı Hale)"
-              testId="grade-halation-slider"
-              value={grade.halation ?? 0}
-              min={0}
-              max={100}
-              step={1}
-              defaultValue={0}
-              unit="%"
-              gradient={`linear-gradient(90deg, #f97316 0%, #ef4444 ${grade.halation ?? 0}%, rgba(255,255,255,0.08) ${grade.halation ?? 0}%, rgba(255,255,255,0.08) 100%)`}
-              onChange={(halation) => onGrade({ ...grade, halation })}
-            />
+            <div className="flex flex-col gap-1.5 rounded-[11px] border border-white/[0.06] bg-[#181B21] px-3 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-[9.5px] font-semibold text-[#9BA1AE]">
+                  Halation
+                </span>
+                <span className="font-mono text-[10px] font-bold text-[#F1F2EE]">
+                  {Math.round(grade.halation ?? 0)}%
+                </span>
+              </div>
+              <input
+                data-testid="grade-halation-slider"
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={grade.halation ?? 0}
+                onChange={(e) => onGrade({ ...grade, halation: parseFloat(e.target.value) })}
+                className="h-1.5 w-full cursor-pointer appearance-none rounded-full outline-none"
+                style={{
+                  background: `linear-gradient(90deg, var(--accent) 0%, var(--accent) ${grade.halation ?? 0}%, rgba(255,255,255,0.12) ${grade.halation ?? 0}%, rgba(255,255,255,0.12) 100%)`
+                }}
+              />
+            </div>
 
-            <CompactSlider
-              label="Mist / Diffusion (Pus)"
-              testId="grade-mist-slider"
-              value={grade.mist ?? 0}
-              min={0}
-              max={100}
-              step={1}
-              defaultValue={0}
-              unit="%"
-              onChange={(mist) => onGrade({ ...grade, mist })}
-            />
+            <div className="flex flex-col gap-1.5 rounded-[11px] border border-white/[0.06] bg-[#181B21] px-3 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-[9.5px] font-semibold text-[#9BA1AE]">
+                  Mist / Diffusion
+                </span>
+                <span className="font-mono text-[10px] font-bold text-[#F1F2EE]">
+                  {Math.round(grade.mist ?? 0)}%
+                </span>
+              </div>
+              <input
+                data-testid="grade-mist-slider"
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={grade.mist ?? 0}
+                onChange={(e) => onGrade({ ...grade, mist: parseFloat(e.target.value) })}
+                className="h-1.5 w-full cursor-pointer appearance-none rounded-full outline-none"
+                style={{
+                  background: `linear-gradient(90deg, var(--accent) 0%, var(--accent) ${grade.mist ?? 0}%, rgba(255,255,255,0.12) ${grade.mist ?? 0}%, rgba(255,255,255,0.12) 100%)`
+                }}
+              />
+            </div>
           </div>
 
-          {/* Geniş Önizleme Kartları Galerisi */}
+          {/* Geniş Görsel Önizlemeli LUT & Şablon Kartları Izgarası */}
           <div
             data-testid="grade-presets-grid"
-            className="grid min-h-0 flex-1 grid-cols-2 content-start gap-2.5 overflow-y-auto p-0.5 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6"
+            className="grid min-h-0 flex-1 grid-cols-2 content-start gap-3 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-5 xl:grid-cols-7"
           >
-            {/* Bypass / Ham Kartı */}
-            <button
-              type="button"
+            {/* Bypass / Sıfır Kartı */}
+            <div
+              role="button"
+              tabIndex={0}
               onClick={() => {
                 setActivePresetId(null)
                 onGrade({ ...grade, lutId: null })
               }}
-              className={`group flex flex-col overflow-hidden rounded-[14px] border text-left transition duration-150 ${
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  setActivePresetId(null)
+                  onGrade({ ...grade, lutId: null })
+                }
+              }}
+              className={`group flex cursor-pointer flex-col overflow-hidden rounded-[12px] border text-left transition-all duration-150 ${
                 grade.lutId === null && activePresetId === null
-                  ? 'border-[var(--accent)] bg-[var(--bg-elevated,#292E36)] shadow-[0_0_14px_var(--accent-glow)]'
-                  : 'border-[color:var(--border-subtle)] bg-[var(--bg-panel)]/70 hover:border-white/25 hover:bg-[var(--bg-elevated,#292E36)]'
+                  ? 'border-[var(--accent)] bg-[#1D2129] ring-1 ring-[var(--accent)]/40 shadow-[0_0_14px_var(--accent-glow)]'
+                  : 'border-white/[0.08] bg-[#181B21] hover:border-white/25 hover:bg-[#1E222A]'
               }`}
             >
-              <div className="flex h-10 items-center justify-center bg-black/50 font-mono text-[9px] tracking-widest text-white/50">
-                BYPASS · HAM
+              <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#0E1014]">
+                <LookThumbnailCanvas
+                  grade={defaultColorGrade()}
+                  customLuts={customLuts}
+                  videoEl={videoRef.current}
+                  isBypass
+                  splitPreview={false}
+                  className="transition-transform duration-300 group-hover:scale-[1.03]"
+                />
+                <span className="pointer-events-none absolute left-2 top-2 rounded-md bg-black/75 px-1.5 py-0.5 font-mono text-[8px] font-bold tracking-wide text-white/90 backdrop-blur-sm">
+                  BYPASS / SIFIR
+                </span>
               </div>
-              <div className="px-2.5 py-2">
-                <div className="truncate text-[10.5px] font-semibold text-white/95">Orijinal</div>
-                <div className="mt-0.5 truncate text-[8.5px] text-white/45">
-                  3D LUT devre dışı
+              <div className="flex flex-col gap-0.5 px-2.5 py-2">
+                <div className="truncate text-[11px] font-semibold text-[#F1F2EE]">
+                  BYPASS / SIFIR
+                </div>
+                <div className="truncate text-[9px] text-[#8E95A2]">
+                  Orijinal ham görüntü · 3D LUT kapalı
                 </div>
               </div>
-            </button>
+            </div>
 
             {/* Hazır Renk Şablonları */}
             {lutLibraryType !== 'luts' &&
@@ -664,43 +742,70 @@ export default function GradeWorkspace({
                 return catOk && searchOk
               }).map((preset) => {
                 const isActive = activePresetId === preset.id
-                const grad = `linear-gradient(115deg, ${preset.swatches[0]} 0%, ${preset.swatches[1]} 52%, ${preset.swatches[2]} 100%)`
+                const favKey = `preset:${preset.id}`
+                const isFav = lutFavoriteIds.includes(favKey)
+                const presetGrade = applyGradePreset(preset, grade.cameraProfile)
                 return (
-                  <button
+                  <div
                     key={`preset-${preset.id}`}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     data-testid={`grade-preset-${preset.id}`}
                     onClick={() => {
                       setActivePresetId(preset.id)
-                      onGrade(applyGradePreset(preset, grade.cameraProfile))
+                      onGrade(presetGrade)
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        setActivePresetId(preset.id)
+                        onGrade(presetGrade)
+                      }
                     }}
                     title={`${preset.category} · ${preset.desc}`}
-                    className={`group flex flex-col overflow-hidden rounded-[14px] border text-left transition duration-150 ${
+                    className={`group flex cursor-pointer flex-col overflow-hidden rounded-[12px] border text-left transition-all duration-150 ${
                       isActive
-                        ? 'border-[var(--accent)] bg-[var(--bg-elevated,#292E36)] shadow-[0_0_14px_var(--accent-glow)]'
-                        : 'border-[color:var(--border-subtle)] bg-[var(--bg-panel)]/70 hover:border-white/25 hover:bg-[var(--bg-elevated,#292E36)]'
+                        ? 'border-[var(--accent)] bg-[#1D2129] ring-1 ring-[var(--accent)]/40 shadow-[0_0_14px_var(--accent-glow)]'
+                        : 'border-white/[0.08] bg-[#181B21] hover:border-white/25 hover:bg-[#1E222A]'
                     }`}
                   >
-                    <div
-                      className="relative h-10 w-full transition-transform duration-200 group-hover:scale-[1.03]"
-                      style={{ background: grad }}
-                    >
-                      <span className="absolute left-1.5 top-1.5 rounded-full bg-black/75 px-1.5 py-px font-mono text-[7px] font-bold text-[var(--accent)]">
+                    <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#0E1014]">
+                      <LookThumbnailCanvas
+                        grade={presetGrade}
+                        customLuts={customLuts}
+                        videoEl={videoRef.current}
+                        splitPreview
+                        className="transition-transform duration-300 group-hover:scale-[1.03]"
+                      />
+                      <span className="pointer-events-none absolute left-2 top-2 rounded-md bg-black/75 px-1.5 py-0.5 font-mono text-[8px] font-bold tracking-wide text-[var(--accent)] backdrop-blur-sm">
                         ŞABLON
                       </span>
-                      <span className="absolute right-1.5 top-1.5 rounded-full bg-black/70 px-1.5 py-px font-mono text-[7px] text-white/85">
-                        {preset.tag}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          toggleLutFavorite(favKey)
+                        }}
+                        title={isFav ? 'Favorilerden çıkar' : 'Favorilere ekle'}
+                        className={`absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-black/55 text-[10px] backdrop-blur-sm transition hover:scale-110 ${
+                          isFav ? 'text-[var(--accent)]' : 'text-white/65 hover:text-white'
+                        }`}
+                      >
+                        {isFav ? '♥' : '♡'}
+                      </button>
+                      <span className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-white/90 backdrop-blur-sm">
+                        {Math.round(presetGrade.lutIntensity ?? 85)}%
                       </span>
                     </div>
-                    <div className="px-2.5 py-2">
-                      <div className="truncate text-[10.5px] font-semibold text-white/95">
+                    <div className="flex flex-col gap-0.5 px-2.5 py-2">
+                      <div className="truncate text-[11px] font-semibold text-[#F1F2EE]">
                         {preset.name}
                       </div>
-                      <div className="mt-0.5 line-clamp-1 text-[8px] text-white/45">
-                        {preset.desc}
+                      <div className="truncate text-[9px] text-[#8E95A2]">
+                        Şablon | {preset.tag}
                       </div>
                     </div>
-                  </button>
+                  </div>
                 )
               })}
 
@@ -721,49 +826,75 @@ export default function GradeWorkspace({
                   return catOk && searchOk
                 })
                 .map((l) => {
-                  const [cA, cB] = l.previewColors ?? ['#2c303a', '#f5a623']
                   const isSelected = grade.lutId === l.id
+                  const favKey = `lut:${l.id}`
+                  const isFav = lutFavoriteIds.includes(favKey)
+                  const lutPreviewGrade: ColorGrade = {
+                    ...defaultColorGrade(),
+                    lutId: l.id,
+                    lutIntensity: Math.round(grade.lutIntensity || 85)
+                  }
                   return (
-                    <button
+                    <div
                       key={`lut-${l.id}`}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       data-testid={`lut-card-${l.id}`}
                       onClick={() => {
                         setActivePresetId(null)
                         onGrade({ ...grade, lutId: l.id })
                       }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setActivePresetId(null)
+                          onGrade({ ...grade, lutId: l.id })
+                        }
+                      }}
                       title={l.desc ? `${l.name} — ${l.desc}` : l.name}
-                      className={`group relative flex flex-col overflow-hidden rounded-[14px] border text-left transition duration-150 ${
+                      className={`group flex cursor-pointer flex-col overflow-hidden rounded-[12px] border text-left transition-all duration-150 ${
                         isSelected
-                          ? 'border-[var(--accent)] bg-[var(--bg-elevated,#292E36)] shadow-[0_0_14px_var(--accent-glow)]'
-                          : 'border-[color:var(--border-subtle)] bg-[var(--bg-panel)]/70 hover:border-white/25 hover:bg-[var(--bg-elevated,#292E36)]'
+                          ? 'border-[var(--accent)] bg-[#1D2129] ring-1 ring-[var(--accent)]/40 shadow-[0_0_14px_var(--accent-glow)]'
+                          : 'border-white/[0.08] bg-[#181B21] hover:border-white/25 hover:bg-[#1E222A]'
                       }`}
                     >
-                      <div
-                        className="relative h-10 w-full transition-transform duration-200 group-hover:scale-[1.03]"
-                        style={{
-                          background:
-                            l.previewGradient ?? `linear-gradient(115deg, ${cA} 0%, ${cB} 100%)`
-                        }}
-                      >
-                        <span className="absolute left-1.5 top-1.5 rounded-full bg-black/75 px-1.5 py-px font-mono text-[7px] font-bold text-white/90">
+                      <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#0E1014]">
+                        <LookThumbnailCanvas
+                          grade={lutPreviewGrade}
+                          customLuts={customLuts}
+                          videoEl={videoRef.current}
+                          splitPreview
+                          className="transition-transform duration-300 group-hover:scale-[1.03]"
+                        />
+                        <span className="pointer-events-none absolute left-2 top-2 rounded-md bg-black/75 px-1.5 py-0.5 font-mono text-[8px] font-bold tracking-wide text-white/90 backdrop-blur-sm">
                           {!l.isBuiltIn ? '.CUBE' : '3D LUT'}
                         </span>
-                        {l.category && l.isBuiltIn && (
-                          <span className="absolute right-1.5 top-1.5 max-w-[58%] truncate rounded-full bg-black/70 px-1.5 py-px font-mono text-[6.5px] text-white/80">
-                            {l.category}
-                          </span>
-                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            toggleLutFavorite(favKey)
+                          }}
+                          title={isFav ? 'Favorilerden çıkar' : 'Favorilere ekle'}
+                          className={`absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-black/55 text-[10px] backdrop-blur-sm transition hover:scale-110 ${
+                            isFav ? 'text-[var(--accent)]' : 'text-white/65 hover:text-white'
+                          }`}
+                        >
+                          {isFav ? '♥' : '♡'}
+                        </button>
+                        <span className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-white/90 backdrop-blur-sm">
+                          {Math.round(grade.lutIntensity || 85)}%
+                        </span>
                       </div>
-                      <div className="px-2.5 py-2">
-                        <div className="truncate text-[10.5px] font-semibold text-white/95">
+                      <div className="flex flex-col gap-0.5 px-2.5 py-2">
+                        <div className="truncate text-[11px] font-semibold text-[#F1F2EE]">
                           {l.name}
                         </div>
-                        <div className="mt-0.5 line-clamp-1 text-[8px] text-white/45">
-                          {l.desc || (!l.isBuiltIn ? 'Özel 3D LUT (.cube)' : '3D Sinematik LUT')}
+                        <div className="truncate text-[9px] text-[#8E95A2]">
+                          .cube | 3D LUT
                         </div>
                       </div>
-                    </button>
+                    </div>
                   )
                 })}
           </div>
