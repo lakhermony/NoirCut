@@ -299,11 +299,11 @@ export function buildNoirAnamorphicLensFilters(opts: {
     parts.push(
       `[${b}]curves=all='0/0 ${thr}/0 1/1',scale=${smallW}:${height}:flags=bilinear,` +
         `gblur=sigma=${(sigma / dn).toFixed(2)}:sigmaV=0,` +
-        `scale=${width}:${height}:flags=bilinear,format=rgb24,` +
+        `scale=${width}:${height}:flags=lanczos,format=gbrpf32le,` +
         `colorchannelmixer=rr=${(tr * gain).toFixed(3)}:gg=${(tg * gain).toFixed(3)}:bb=${(tb * gain).toFixed(3)}[${g}]`
     )
     parts.push(
-      `[${a}][${g}]blend=all_mode=screen:all_opacity=${Math.min(1, plan.anamorphicIntensity).toFixed(3)},format=rgb24[${out}]`
+      `[${a}]format=gbrpf32le[${a}f];[${a}f][${g}]blend=all_mode=screen:all_opacity=${Math.min(1, plan.anamorphicIntensity).toFixed(3)},format=gbrpf32le[${out}]`
     )
     cur = out
   }

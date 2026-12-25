@@ -98,6 +98,7 @@ uniform vec4 u_nfGrain1;
 uniform vec4 u_nfGrain2;
 uniform vec2 u_bleach; // x: amount (lookIntensity uygulanmış), y: contrast
 uniform float u_optHandoff; // 1: grain + kenar yumuşaklığı optik pasında uygulanır (raw bölgeler alpha=0 ile işaretlenir)
+uniform float u_finalDither; // 1: doğrudan 8-bit ekrana çizilirken karanlık şeritlenmeyi kıran mikro dither uygula
 uniform float u_compareMode;
 uniform vec4 u_ckParams; // x: enabled, y: tolerance, z: edgeSoftness, w: spillSuppression
 uniform vec3 u_ckColor;
@@ -157,7 +158,7 @@ void gatherGlow(vec2 uv, float radiusPx, out vec3 hal, out vec3 mist) {
       float l = dot(s, vec3(0.2126, 0.7152, 0.0722));
       float w = 1.0 / float(ring);
       hal += s * smoothstep(0.62, 0.95, l) * w;
-      mist += s * smoothstep(0.35, 0.9, l) * w;
+      mist += s * smoothstep(0.50, 0.92, l) * w;
       wsum += w;
     }
   }
@@ -445,15 +446,15 @@ void main() {
     }
     if (u_nfDiffusion.x > 0.001) {
       float rad = (3.0 + 16.0 * u_nfDiffusion.z) * sizeScale;
-      vec3 g = sampleGlowAt(sampleUv, rad, 0.42 - u_nfDiffusion.y * 0.2);
-      vec3 diffused = mix(c, max(c, g * (0.7 + u_nfDiffusion.y * 0.6)), u_nfDiffusion.x * 0.65 * u_nfIntensity);
+      vec3 g = sampleGlowAt(sampleUv, rad, 0.55 - u_nfDiffusion.y * 0.15);
+      vec3 diffused = mix(c, max(c, g * (0.7 + u_nfDiffusion.y * 0.6)), u_nfDiffusion.x * 0.55 * u_nfIntensity);
       c = mix(diffused, mix(diffused, c, 0.35 * u_nfDiffusion.w), 0.35);
     }
     if (u_nfMist.x > 0.001) {
       float rad = (6.0 + 24.0 * u_nfMist.y) * sizeScale;
-      vec3 g = sampleGlowAt(sampleUv, rad, 0.35);
-      c = 1.0 - (1.0 - c) * (1.0 - clamp(g * u_nfMist.x * (0.55 + u_nfMist.z * 0.4) * u_nfIntensity, 0.0, 1.0));
-      c = mix(c, c * (1.0 - 0.14 * u_nfMist.w) + 0.07 * u_nfMist.w, u_nfMist.x * 0.5 * u_nfIntensity);
+      vec3 g = sampleGlowAt(sampleUv, rad, 0.48);
+      c = 1.0 - (1.0 - c) * (1.0 - clamp(g * u_nfMist.x * (0.50 + u_nfMist.z * 0.35) * u_nfIntensity, 0.0, 1.0));
+      c = mix(c, c * (1.0 - 0.12 * u_nfMist.w) + 0.06 * u_nfMist.w, u_nfMist.x * 0.45 * u_nfIntensity);
     }
   }
 
@@ -465,22 +466,23 @@ void main() {
     c *= vig;
   }
 
-  // 8) Organic 35mm Film Grain + NoirFilm Texture (optik pas aktifse grain, lens kenar yumuşaklığından SONRA optik pasında uygulanır)
+  // 8) Organic 35mm Film Grain + NoirFilm Texture (gerçek piksel çözünürlüğünde; optik pas aktifse lens yumuşaklığından SONRA uygulanır)
+  vec2 canvasRes = 1.0 / max(u_texel, vec2(1e-5));
   if (u_filmGrain > 0.001 && u_optHandoff < 0.5) {
-    float n = hash12(sampleUv * vec2(1280.0, 720.0) + vec2(u_time * 37.0, u_time * 19.0)) - 0.5;
+    float n = hash12(floor(sampleUv * canvasRes) + vec2(u_time * 37.0, u_time * 19.0)) - 0.5;
     float midWeight = 1.0 - abs(dot(c, vec3(0.333)) - 0.5) * 1.4;
-    c += n * u_filmGrain * 0.16 * max(0.25, midWeight);
+    c += n * u_filmGrain * 0.14 * max(0.25, midWeight);
   }
   if (u_optHandoff < 0.5 && u_nfGrain1.x > 0.5 && u_nfGrain1.y > 0.001 && u_nfIntensity > 0.001) {
-    float grainPx = mix(1.0, 3.2, u_nfGrain1.z);
-    vec2 gCoord = floor((sampleUv * vec2(1280.0, 720.0)) / grainPx);
+    float grainPx = mix(1.0, 2.4, u_nfGrain1.z) * max(1.0, canvasRes.y / 1080.0);
+    vec2 gCoord = floor((sampleUv * canvasRes) / grainPx);
     float nLuma = hash12(gCoord + vec2(u_time * 43.0, u_time * 23.0)) - 0.5;
     float nR = hash12(gCoord + vec2(u_time * 31.0 + 17.0, u_time * 13.0)) - 0.5;
     float nG = hash12(gCoord + vec2(u_time * 29.0, u_time * 41.0 + 11.0)) - 0.5;
     float nB = hash12(gCoord + vec2(u_time * 53.0 + 7.0, u_time * 19.0)) - 0.5;
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     float toneWeight = max(0.22, 1.0 - abs(l - u_nfGrain2.y) * 1.45);
-    float amp = u_nfGrain1.y * (0.08 + u_nfGrain1.w * 0.14) * (1.0 - u_nfGrain2.x * 0.35) * u_nfIntensity;
+    float amp = u_nfGrain1.y * (0.07 + u_nfGrain1.w * 0.12) * (1.0 - u_nfGrain2.x * 0.35) * u_nfIntensity;
     vec3 grainVec = vec3(nLuma) * u_nfGrain2.z + vec3(nR, nG, nB) * (u_nfGrain2.w * 0.65);
     c += grainVec * amp * toneWeight;
   }
@@ -488,6 +490,12 @@ void main() {
   if (u_falseColor > 0.5) {
     outColor = vec4(falseColorMap(clamp(c, 0.0, 1.0)), 1.0);
     return;
+  }
+
+  if (u_finalDither > 0.5) {
+    float fd0 = hash12(gl_FragCoord.xy + vec2(fract(u_time) * 17.0, fract(u_time) * 31.0));
+    float fd1 = hash12(gl_FragCoord.xy * 1.37 - vec2(fract(u_time) * 11.0, fract(u_time) * 23.0));
+    c += (fd0 + fd1 - 1.0) * (0.5 / 255.0);
   }
 
   outColor = vec4(clamp(c, 0.0, 1.0), 1.0);
@@ -607,20 +615,20 @@ void main() {
   }
 
   if (u_filmGrain > 0.001) {
-    float n = hash12(v_uv * vec2(1280.0, 720.0) + vec2(u_time * 37.0, u_time * 19.0)) - 0.5;
+    float n = hash12(floor(v_uv * u_res) + vec2(u_time * 37.0, u_time * 19.0)) - 0.5;
     float midWeight = 1.0 - abs(dot(c, vec3(0.333)) - 0.5) * 1.4;
-    c += n * u_filmGrain * 0.16 * max(0.25, midWeight);
+    c += n * u_filmGrain * 0.14 * max(0.25, midWeight);
   }
   if (u_nfGrain1.x > 0.5 && u_nfGrain1.y > 0.001 && u_nfIntensity > 0.001) {
-    float grainPx = mix(1.0, 3.2, u_nfGrain1.z);
-    vec2 gCoord = floor((v_uv * vec2(1280.0, 720.0)) / grainPx);
+    float grainPx = mix(1.0, 2.4, u_nfGrain1.z) * max(1.0, u_res.y / 1080.0);
+    vec2 gCoord = floor((v_uv * u_res) / grainPx);
     float nLuma = hash12(gCoord + vec2(u_time * 43.0, u_time * 23.0)) - 0.5;
     float nR = hash12(gCoord + vec2(u_time * 31.0 + 17.0, u_time * 13.0)) - 0.5;
     float nG = hash12(gCoord + vec2(u_time * 29.0, u_time * 41.0 + 11.0)) - 0.5;
     float nB = hash12(gCoord + vec2(u_time * 53.0 + 7.0, u_time * 19.0)) - 0.5;
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     float toneWeight = max(0.22, 1.0 - abs(l - u_nfGrain2.y) * 1.45);
-    float amp = u_nfGrain1.y * (0.08 + u_nfGrain1.w * 0.14) * (1.0 - u_nfGrain2.x * 0.35) * u_nfIntensity;
+    float amp = u_nfGrain1.y * (0.07 + u_nfGrain1.w * 0.12) * (1.0 - u_nfGrain2.x * 0.35) * u_nfIntensity;
     vec3 grainVec = vec3(nLuma) * u_nfGrain2.z + vec3(nR, nG, nB) * (u_nfGrain2.w * 0.65);
     c += grainVec * amp * toneWeight;
   }
@@ -1339,6 +1347,7 @@ export class WebGLColorEngine {
       'u_nfGrain2',
       'u_bleach',
       'u_optHandoff',
+      'u_finalDither',
       'u_compareMode',
       'u_ckParams',
       'u_ckColor',
@@ -1682,13 +1691,13 @@ export class WebGLColorEngine {
     const gl = this.gl
     const canvas = gl.canvas as HTMLCanvasElement
     const maxTex = (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) || 4096
-    const dpr = typeof window !== 'undefined' ? Math.max(1, window.devicePixelRatio || 1) : 1
-    let targetW = Math.max(16, Math.round(srcW * qualityScale))
-    let targetH = Math.max(16, Math.round(srcH * qualityScale))
-    if (qualityScale >= 1 && displayWidthPx && displayHeightPx && displayWidthPx > 0 && displayHeightPx > 0) {
-      targetW = Math.min(maxTex, Math.max(srcW, Math.round(displayWidthPx * dpr)))
-      targetH = Math.min(maxTex, Math.max(srcH, Math.round(displayHeightPx * dpr)))
-    }
+    // Videonun doğal en-boy oranını birebir koru (konteyner boyutuna göre tek eksende esnetme/bulanıklaştırma yapma)
+    const scaleCap = Math.min(1, maxTex / Math.max(1, srcW), maxTex / Math.max(1, srcH))
+    const effScale = qualityScale * scaleCap
+    const targetW = Math.max(16, Math.round(srcW * effScale))
+    const targetH = Math.max(16, Math.round(srcH * effScale))
+    void displayWidthPx
+    void displayHeightPx
     if (canUpload && (canvas.width !== targetW || canvas.height !== targetH)) {
       canvas.width = targetW
       canvas.height = targetH
@@ -2084,14 +2093,16 @@ export class WebGLColorEngine {
 
     if (!usePostPass && !opticsPassOn) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      gl.uniform1f(this.loc['u_finalDither'], 1)
       gl.uniform1f(this.loc['u_compareMode'], cmpVal)
       gl.drawArrays(gl.TRIANGLES, 0, 6)
       return true
     }
 
-    // Pass 1: Renk derecelendirme + LUT + LGG + Bleach Bypass -> texGrade
+    // Pass 1: Renk derecelendirme + LUT + LGG + Bleach Bypass -> texGrade (RGBA16F FBO, dither kapalı)
     this.ensurePostFbos(canvas.width, canvas.height)
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fboGrade)
+    gl.uniform1f(this.loc['u_finalDither'], 0)
     gl.uniform1f(this.loc['u_compareMode'], useStillCompare ? 0 : cmpVal)
     gl.drawArrays(gl.TRIANGLES, 0, 6)
 

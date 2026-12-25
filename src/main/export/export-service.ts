@@ -279,7 +279,7 @@ export async function exportTimeline(
       }
       // Yüksek bit derinlikli float RGB (gbrpf32le) üzerinde BT.709 renk matrisini koruyarak tetrahedral LUT uygula
       vChain.push(
-        `scale=in_color_matrix=bt709:in_range=tv`,
+        `scale=in_color_matrix=bt709:in_range=tv:flags=lanczos+accurate_rnd+full_chroma_int`,
         `format=gbrpf32le`,
         `lut3d=file=${escapeFilterPath(cubeFileName)}:interp=tetrahedral`
       )
@@ -327,7 +327,7 @@ export async function exportTimeline(
             `[${b}]curves=all='0/0 0.55/0 1/1',gblur=sigma=${sigma},colorchannelmixer=rr=1:gg=0.30:bb=0.04[${g}]`
           )
           filterParts.push(
-            `[${a}][${g}]blend=all_mode=screen:all_opacity=${opacity},format=rgb24[${out}]`
+            `[${a}][${g}]blend=all_mode=screen:all_opacity=${opacity},format=gbrpf32le[${out}]`
           )
           cur = out
         }
@@ -337,11 +337,11 @@ export async function exportTimeline(
           const g = `mist_g${segId}`
           const out = `mist_o${segId}`
           const sigma = (height * (0.006 + 0.012 * (mist / 100))).toFixed(2)
-          const opacity = (0.5 * (mist / 100)).toFixed(3)
+          const opacity = (0.45 * (mist / 100)).toFixed(3)
           filterParts.push(`[${cur}]split=2[${a}][${b}]`)
-          filterParts.push(`[${b}]curves=all='0/0 0.35/0.1 1/1',gblur=sigma=${sigma}[${g}]`)
+          filterParts.push(`[${b}]curves=all='0/0 0.48/0.06 1/1',gblur=sigma=${sigma}[${g}]`)
           filterParts.push(
-            `[${a}][${g}]blend=all_mode=screen:all_opacity=${opacity},format=rgb24[${out}]`
+            `[${a}][${g}]blend=all_mode=screen:all_opacity=${opacity},format=gbrpf32le[${out}]`
           )
           cur = out
         }
@@ -359,7 +359,7 @@ export async function exportTimeline(
             `[${b}]curves=all='0/0 ${thresh}/0 1/1',gblur=sigma=${sigma},colorchannelmixer=rr=${hr.toFixed(2)}:gg=${hg.toFixed(2)}:bb=${hb.toFixed(2)}[${g}]`
           )
           filterParts.push(
-            `[${a}][${g}]blend=all_mode=screen:all_opacity=${opacity},format=rgb24[${out}]`
+            `[${a}][${g}]blend=all_mode=screen:all_opacity=${opacity},format=gbrpf32le[${out}]`
           )
           cur = out
         }
@@ -374,7 +374,7 @@ export async function exportTimeline(
           filterParts.push(`[${cur}]split=2[${a}][${b}]`)
           filterParts.push(`[${b}]curves=all='0/0 ${thresh}/0 1/1',gblur=sigma=${sigma}[${g}]`)
           filterParts.push(
-            `[${a}][${g}]blend=all_mode=screen:all_opacity=${opacity},format=rgb24[${out}]`
+            `[${a}][${g}]blend=all_mode=screen:all_opacity=${opacity},format=gbrpf32le[${out}]`
           )
           cur = out
         }
@@ -384,11 +384,11 @@ export async function exportTimeline(
           const g = `nfdif_g${segId}`
           const out = `nfdif_o${segId}`
           const sigma = (height * (0.004 + 0.014 * (nfDif.softness / 100))).toFixed(2)
-          const opacity = Math.min(0.85, (nfDif.strength / 100) * nfInt * 0.55).toFixed(3)
+          const opacity = Math.min(0.85, (nfDif.strength / 100) * nfInt * 0.48).toFixed(3)
           filterParts.push(`[${cur}]split=2[${a}][${b}]`)
-          filterParts.push(`[${b}]gblur=sigma=${sigma}[${g}]`)
+          filterParts.push(`[${b}]curves=all='0/0 0.48/0 1/1',gblur=sigma=${sigma}[${g}]`)
           filterParts.push(
-            `[${a}][${g}]blend=all_mode=lighten:all_opacity=${opacity},format=rgb24[${out}]`
+            `[${a}][${g}]blend=all_mode=lighten:all_opacity=${opacity},format=gbrpf32le[${out}]`
           )
           cur = out
         }
@@ -398,11 +398,11 @@ export async function exportTimeline(
           const g = `nfmst_g${segId}`
           const out = `nfmst_o${segId}`
           const sigma = (height * (0.006 + 0.018 * (nfMst.highlightSpread / 100))).toFixed(2)
-          const opacity = Math.min(0.85, (nfMst.intensity / 100) * nfInt * 0.6).toFixed(3)
+          const opacity = Math.min(0.85, (nfMst.intensity / 100) * nfInt * 0.52).toFixed(3)
           filterParts.push(`[${cur}]split=2[${a}][${b}]`)
-          filterParts.push(`[${b}]curves=all='0/0 0.30/0.08 1/1',gblur=sigma=${sigma}[${g}]`)
+          filterParts.push(`[${b}]curves=all='0/0 0.48/0.06 1/1',gblur=sigma=${sigma}[${g}]`)
           filterParts.push(
-            `[${a}][${g}]blend=all_mode=screen:all_opacity=${opacity},format=rgb24[${out}]`
+            `[${a}][${g}]blend=all_mode=screen:all_opacity=${opacity},format=gbrpf32le[${out}]`
           )
           cur = out
         }
@@ -688,7 +688,7 @@ export async function exportTimeline(
       vChain.push(
         `trim=duration=${c.duration.toFixed(4)}`,
         `setpts=PTS-STARTPTS`,
-        `scale=out_color_matrix=bt709:out_range=tv`,
+        `scale=out_color_matrix=bt709:out_range=tv:flags=lanczos+accurate_rnd+full_chroma_int`,
         `format=yuv420p`
       )
       filterParts.push(`${streamLabel}${vChain.join(',')}[${lbl}]`)

@@ -596,10 +596,10 @@ export const NOIR_LOOKS: NoirLookDefinition[] = [
         highlightTint: '#FFF1DF',
         shadowTint: '#091E28'
       },
-      texture: { enabled: true, profile: '35mm', amount: 18, size: 32 },
+      texture: { enabled: true, profile: 'fine', amount: 8, size: 18 },
       lightEffects: {
-        halation: { enabled: true, intensity: 16, threshold: 68, radius: 42 },
-        bloom: { enabled: true, intensity: 14, threshold: 70 }
+        halation: { enabled: true, intensity: 12, threshold: 72, radius: 38 },
+        bloom: { enabled: true, intensity: 10, threshold: 76 }
       }
     }
   },
@@ -631,9 +631,9 @@ export const NOIR_LOOKS: NoirLookDefinition[] = [
         highlightTint: '#E8EFF5',
         shadowTint: '#090D14'
       },
-      texture: { enabled: true, profile: '35mm', amount: 26, size: 38 },
+      texture: { enabled: true, profile: 'fine', amount: 10, size: 20 },
       lightEffects: {
-        mist: { enabled: true, intensity: 14, atmosphericSoftness: 55 }
+        mist: { enabled: true, intensity: 8, atmosphericSoftness: 45 }
       }
     }
   },
@@ -664,9 +664,9 @@ export const NOIR_LOOKS: NoirLookDefinition[] = [
         highlightTint: '#DCE6DF',
         shadowTint: '#081713'
       },
-      texture: { enabled: true, profile: '16mm', amount: 36, size: 54 },
+      texture: { enabled: true, profile: '35mm', amount: 14, size: 24 },
       lightEffects: {
-        diffusion: { enabled: true, strength: 18, contrastPreservation: 78 }
+        diffusion: { enabled: true, strength: 10, contrastPreservation: 84 }
       }
     }
   },
@@ -697,10 +697,10 @@ export const NOIR_LOOKS: NoirLookDefinition[] = [
         highlightTint: '#FFE8BD',
         shadowTint: '#1F160E'
       },
-      texture: { enabled: true, profile: 'vintage', amount: 44, size: 60 },
+      texture: { enabled: true, profile: '35mm', amount: 18, size: 28 },
       lightEffects: {
-        halation: { enabled: true, intensity: 32, threshold: 58, radius: 52 },
-        mist: { enabled: true, intensity: 16 }
+        halation: { enabled: true, intensity: 22, threshold: 64, radius: 44 },
+        mist: { enabled: true, intensity: 8 }
       }
     }
   },
@@ -731,9 +731,9 @@ export const NOIR_LOOKS: NoirLookDefinition[] = [
         highlightTint: '#F5F7FA',
         shadowTint: '#08090C'
       },
-      texture: { enabled: true, profile: '35mm', amount: 34, size: 42, colorGrain: 5 },
+      texture: { enabled: true, profile: '35mm', amount: 14, size: 24, colorGrain: 0 },
       lightEffects: {
-        bloom: { enabled: true, intensity: 22, threshold: 62, radius: 48 }
+        bloom: { enabled: true, intensity: 14, threshold: 70, radius: 42 }
       }
     }
   },
@@ -764,10 +764,10 @@ export const NOIR_LOOKS: NoirLookDefinition[] = [
         highlightTint: '#FFE5C2',
         shadowTint: '#1F120B'
       },
-      texture: { enabled: true, profile: 'fine', amount: 14, size: 24 },
+      texture: { enabled: true, profile: 'fine', amount: 8, size: 18 },
       lightEffects: {
-        bloom: { enabled: true, intensity: 28, threshold: 58, radius: 55 },
-        halation: { enabled: true, intensity: 18 }
+        bloom: { enabled: true, intensity: 16, threshold: 68, radius: 45 },
+        halation: { enabled: true, intensity: 12 }
       }
     }
   },
@@ -797,9 +797,9 @@ export const NOIR_LOOKS: NoirLookDefinition[] = [
         highlightTint: '#E3F0FF',
         shadowTint: '#091321'
       },
-      texture: { enabled: true, profile: 'fine', amount: 16, size: 28 },
+      texture: { enabled: true, profile: 'fine', amount: 8, size: 18 },
       lightEffects: {
-        mist: { enabled: true, intensity: 22, atmosphericSoftness: 60 }
+        mist: { enabled: true, intensity: 10, atmosphericSoftness: 45 }
       }
     }
   },
@@ -858,10 +858,10 @@ export const NOIR_LOOKS: NoirLookDefinition[] = [
         highlightTint: '#FFF3DA',
         shadowTint: '#18201E'
       },
-      texture: { enabled: true, profile: '16mm', amount: 34, size: 52 },
+      texture: { enabled: true, profile: '35mm', amount: 14, size: 26 },
       lightEffects: {
-        diffusion: { enabled: true, strength: 24, softness: 55 },
-        halation: { enabled: true, intensity: 14 }
+        diffusion: { enabled: true, strength: 12, softness: 45 },
+        halation: { enabled: true, intensity: 10 }
       }
     }
   },
@@ -890,7 +890,7 @@ export const NOIR_LOOKS: NoirLookDefinition[] = [
         highlightTint: '#EEF2F5',
         shadowTint: '#101418'
       },
-      texture: { enabled: true, profile: 'heavy', amount: 38, size: 50 },
+      texture: { enabled: true, profile: '35mm', amount: 16, size: 26 },
       lightEffects: {}
     }
   },
@@ -918,7 +918,7 @@ export const NOIR_LOOKS: NoirLookDefinition[] = [
         highlightTint: '#FFFFFF',
         shadowTint: '#0A0A0A'
       },
-      texture: { enabled: true, profile: '16mm', amount: 46, size: 56, luminanceGrain: 95, colorGrain: 0 },
+      texture: { enabled: true, profile: '35mm', amount: 18, size: 28, luminanceGrain: 95, colorGrain: 0 },
       lightEffects: {}
     }
   }
