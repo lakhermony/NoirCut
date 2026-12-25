@@ -117,6 +117,8 @@ import { getPlayableUrl, usePlayer } from './hooks/usePlayer'
 import { trackVideoMaskRegion } from './lib/motion-tracker'
 import { renderCreditToPng, renderSubtitlesToPngOverlays } from './lib/credit-export'
 import { ensureCreditFontsReady } from './lib/custom-fonts'
+import { buildProjectTemplatePreset } from './lib/project-templates'
+import { sampleAutoWhiteBalanceFromVideo } from './lib/white-balance'
 import {
   THEME_OPTIONS,
   type ProxyPlaybackMode,
@@ -2333,33 +2335,9 @@ export default function App() {
 
   // Otomatik Beyaz Dengesi (Auto WB): Aktif video karesini örnekleyip Gray-World / Highlight-Neutral analizi yapar
   const handleAutoWhiteBalance = useCallback(() => {
-    const video = player.videoRef.current
-    const canvas = document.createElement('canvas')
-    const w = 96
-    const h = 54
-    canvas.width = w
-    canvas.height = h
-    const ctx = canvas.getContext('2d', { willReadFrequently: true })
-    if (!ctx) return
-
-    if (video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
-      try {
-        ctx.drawImage(video, 0, 0, w, h)
-      } catch {
-        // fallback to scene gradient below
-      }
-    } else {
-      // Video seçili değilse yer tutucu günbatımı sahnesini örnekle
-      const grad = ctx.createLinearGradient(0, 0, 0, h)
-      grad.addColorStop(0, '#5d7a96')
-      grad.addColorStop(0.55, '#c9b79a')
-      grad.addColorStop(1, '#d9a76a')
-      ctx.fillStyle = grad
-      ctx.fillRect(0, 0, w, h)
-    }
-
-    const imgData = ctx.getImageData(0, 0, w, h)
-    const { temperature, tint } = computeAutoWhiteBalance(imgData.data, activeGrade.exposure)
+    const res = sampleAutoWhiteBalanceFromVideo(player.videoRef.current, activeGrade.exposure)
+    if (!res) return
+    const { temperature, tint } = res
     updateActiveGrade({
       ...activeGrade,
       temperature,
@@ -3084,50 +3062,17 @@ export default function App() {
   const handleStartWithTemplate = useCallback(
     (templateId: ProjectTemplateId) => {
       handleStartFreshStudio()
-      setLanes({
-        ...defaultLanes(),
-        V2: { muted: false, solo: false },
-        FX1: { muted: false, solo: false },
-        A2: { muted: false, solo: false }
-      })
-      if (templateId === 'reels-9-16') {
-        setExportSettings((s) => ({
-          ...s,
-          resolution: 'vertical',
-          fps: 30,
-          aspectMask: '9:16',
-          loudnessPreset: 'youtube'
-        }))
-        setSubtitleStyle((st) => ({ ...st, animation: 'hormozi' }))
-        setAutoDucking(true)
-        showToast('Reels / Shorts (9:16 · V1/V2/FX1/A1/A2 · Hormozi) şablonu hazırlandı')
-      } else if (templateId === 'cinema-239') {
-        setExportSettings((s) => ({
-          ...s,
-          resolution: '1080p',
-          fps: 24,
-          aspectMask: '2.39:1',
-          loudnessPreset: 'cinema'
-        }))
-        setFallbackGrade((g) => ({
-          ...g,
-          lutId: BUILTIN_LUTS[0]?.id ?? null,
-          lutIntensity: 65,
-          contrast: 8
-        }))
-        setAutoDucking(false)
-        showToast('Sinema Scope (2.39:1 · 24 FPS · -24 LUFS + Sinema LUT) şablonu hazırlandı')
-      } else {
-        setExportSettings((s) => ({
-          ...s,
-          resolution: '1080p',
-          fps: 60,
-          aspectMask: 'none',
-          loudnessPreset: 'youtube'
-        }))
-        setAutoDucking(true)
-        showToast('YouTube Kurgu (1080p60 · V1/V2/A1/A2 · Auto-Ducking) şablonu hazırlandı')
+      const preset = buildProjectTemplatePreset(templateId)
+      setLanes(preset.lanes)
+      setExportSettings((s) => ({ ...s, ...preset.exportPatch }))
+      if (preset.subtitleAnimation) {
+        setSubtitleStyle((st) => ({ ...st, animation: preset.subtitleAnimation }))
       }
+      if (preset.gradePatch) {
+        setFallbackGrade((g) => ({ ...g, ...preset.gradePatch }))
+      }
+      setAutoDucking(preset.autoDucking)
+      showToast(preset.toastMessage)
     },
     [handleStartFreshStudio, showToast]
   )

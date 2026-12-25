@@ -20,6 +20,7 @@ import { getEngineInfo } from '../engine/ffmpeg-engine'
 import { getMediaItem } from '../media/media-service'
 import { runProcess } from '../transcribe/transcribe-service'
 import { parseWhisperOjfJson } from './asr-parser'
+import { WHISPER_CLI_RELEASE_TAG, WHISPER_CLI_SHA256, verifyFileSha256 } from './checksum'
 import { downloadAsrModel, getAsrModelMeta, getAsrModelsStatus } from './modelManager'
 
 let activeAsrAbort: AbortController | null = null
@@ -36,8 +37,6 @@ function sendAsrProgress(win: BrowserWindow | null, progress: AsrProgress): void
     win.webContents.send('asr:progress', progress)
   }
 }
-
-const WHISPER_CPP_RELEASE_TAG = 'b5907'
 
 export function getAsrBinDir(): string {
   return join(app.getPath('userData'), 'bin', 'whisper')
@@ -87,7 +86,7 @@ async function ensureWhisperCliBinary(
 
   const isWin = process.platform === 'win32'
   const assetName = isWin ? 'whisper-bin-x64.zip' : 'whisper-bin-ubuntu-x64.tar.gz'
-  const url = `https://github.com/ggml-org/whisper.cpp/releases/download/${WHISPER_CPP_RELEASE_TAG}/${assetName}`
+  const url = `https://github.com/ggml-org/whisper.cpp/releases/download/${WHISPER_CLI_RELEASE_TAG}/${assetName}`
 
   const binDir = getAsrBinDir()
   await mkdir(binDir, { recursive: true })
@@ -149,6 +148,17 @@ async function ensureWhisperCliBinary(
         return { ok: false, canceled: true }
       }
       throw err
+    }
+
+    const expectedSha = WHISPER_CLI_SHA256[assetName]
+    onProgress(95, 'Whisper.cpp motoru SHA-256 ile doğrulanıyor…')
+    const check = await verifyFileSha256(partPath, expectedSha)
+    if (!check.ok) {
+      await cleanupArchive()
+      return {
+        ok: false,
+        error: `whisper-cli SHA-256 doğrulaması başarısız (beklenen: ${check.expected.slice(0, 12)}…, alınan: ${check.actual.slice(0, 12)}…).`
+      }
     }
 
     await rename(partPath, archivePath)

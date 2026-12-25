@@ -33,3 +33,8 @@
 - **Güncelleme kaynağı:** `lakhermony/NoirCut` GitHub Releases (`package.json` `build.publish` ve `src/main/updater-state.ts`).
 - **Kullanıcı onayı:** `autoDownload = false`, `autoInstallOnAppQuit = false`, `allowDowngrade = false`, `allowPrerelease = false`. İndirilen güncelleme uygulama kapanırken sessizce kurulmaz; yalnızca kullanıcının açıkça **"Yeniden Başlat ve Kur"** düğmesine basmasıyla kurulur.
 - **Bütünlük ve İmza Sınırı:** Güncellemeler GitHub Releases'tan çekilir; bütünlük `latest*.yml` içindeki `sha512` özeti ile doğrulanır. Windows paketi şu an **kod imzalı değildir** (`signExecutable: false`); bu nedenle yayıncı doğrulaması yoktur.
+
+## ASR (`whisper-cli` ve GGML Model) İndirme Bütünlüğü
+
+- `src/main/asr/asrService.ts` ilk kullanımda `ggml-org/whisper.cpp` (`b5907`) sürümünden `whisper-cli` arşivini indirir; arşiv açılmadan önce `src/main/asr/checksum.ts` içindeki sabitlenmiş SHA-256 özeti ile doğrulanır, uyuşmazlıkta `.part` silinir ve kurulum iptal edilir.
+- `src/main/asr/modelManager.ts` HuggingFace üzerinden indirilen `ggml-base.bin`, `ggml-small.bin` ve `ggml-large-v3-turbo-q5_0.bin` modellerini yeniden adlandırmadan önce sabitlenmiş SHA-256 özetleriyle doğrular.
