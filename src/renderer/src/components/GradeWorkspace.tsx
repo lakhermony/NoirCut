@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import {
   CAMERA_PROFILES,
   COLOR_GRADE_PRESETS,
@@ -27,7 +27,7 @@ import {
   LookComparisonFullscreenModal,
   type ComparisonMode
 } from './noirfilm/LookComparisonViewer'
-import VideoScopes from './VideoScopes'
+import VideoScopes, { type ScopeFrameConsumer } from './VideoScopes'
 
 function CompactSlider({
   label,
@@ -39,7 +39,10 @@ function CompactSlider({
   unit = '',
   gradient,
   testId,
-  onChange
+  onChange,
+  onBeginTransaction,
+  onCommitTransaction,
+  onAbortTransaction
 }: {
   label: string
   value: number
@@ -51,7 +54,30 @@ function CompactSlider({
   gradient?: string
   testId?: string
   onChange: (n: number) => void
+  onBeginTransaction?: (label: string) => void
+  onCommitTransaction?: () => void
+  onAbortTransaction?: () => void
 }) {
+  const txActiveRef = useRef(false)
+
+  const beginTx = () => {
+    if (txActiveRef.current) return
+    txActiveRef.current = true
+    onBeginTransaction?.(`Renk: ${label}`)
+  }
+
+  const commitTx = () => {
+    if (!txActiveRef.current) return
+    txActiveRef.current = false
+    onCommitTransaction?.()
+  }
+
+  const abortTx = () => {
+    if (!txActiveRef.current) return
+    txActiveRef.current = false
+    onAbortTransaction?.()
+  }
+
   const formatted =
     step < 1
       ? value > 0
@@ -104,6 +130,16 @@ function CompactSlider({
         max={max}
         step={step}
         value={value}
+        onPointerDown={beginTx}
+        onPointerUp={commitTx}
+        onPointerCancel={commitTx}
+        onBlur={commitTx}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && txActiveRef.current) {
+            e.preventDefault()
+            abortTx()
+          }
+        }}
         onChange={(e) => onChange(parseFloat(e.target.value))}
         className="w-full"
         style={{ background: trackBg }}
@@ -249,6 +285,21 @@ export default function GradeWorkspace({
   const wbDirty = Math.abs(grade.temperature) > 0.01 || Math.abs(grade.tint) > 0.01
   const lutPct = Math.max(0, Math.min(100, grade.lutIntensity))
 
+  // Monitor WebGL2 işlenmiş karesini React re-render olmadan doğrudan VideoScopes'a aktar
+  const scopeFrameConsumerRef = useRef<ScopeFrameConsumer | null>(null)
+  const registerScopeFrameConsumer = useCallback((cb: ScopeFrameConsumer | null) => {
+    scopeFrameConsumerRef.current = cb
+  }, [])
+  const handleMonitorWebGLFrame = useCallback<ScopeFrameConsumer>((canvas, meta) => {
+    scopeFrameConsumerRef.current?.(canvas, meta)
+  }, [])
+
+  const sliderTxProps = {
+    onBeginTransaction,
+    onCommitTransaction,
+    onAbortTransaction
+  }
+
   return (
     <div
       data-testid="grade-studio-workspace"
@@ -281,6 +332,7 @@ export default function GradeWorkspace({
           externalWipe={compareWipe}
           onWipeChange={setCompareWipe}
           forceWebGL={true}
+          onWebGLFrameRendered={handleMonitorWebGLFrame}
           wbPickerActive={wbPickerActive}
           onPickWbRgb={onPickWbRgb}
           onCancelWbPicker={onCancelWbPicker}
@@ -980,6 +1032,7 @@ export default function GradeWorkspace({
           {/* 2 sütunlu pürüzsüz kaydırıcı ızgarası */}
           <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
             <CompactSlider
+              {...sliderTxProps}
               label="Sıcaklık (Temp)"
               testId="wb-temperature-slider"
               value={grade.temperature}
@@ -991,6 +1044,7 @@ export default function GradeWorkspace({
               onChange={(temperature) => onGrade({ ...grade, temperature })}
             />
             <CompactSlider
+              {...sliderTxProps}
               label="Ton (Tint)"
               testId="wb-tint-slider"
               value={grade.tint}
@@ -1002,6 +1056,7 @@ export default function GradeWorkspace({
               onChange={(tint) => onGrade({ ...grade, tint })}
             />
             <CompactSlider
+              {...sliderTxProps}
               label="Pozlama (EV)"
               value={grade.exposure}
               min={-2}
@@ -1012,6 +1067,7 @@ export default function GradeWorkspace({
               onChange={(exposure) => onGrade({ ...grade, exposure })}
             />
             <CompactSlider
+              {...sliderTxProps}
               label="Kontrast"
               value={grade.contrast}
               min={-100}
@@ -1021,6 +1077,7 @@ export default function GradeWorkspace({
               onChange={(contrast) => onGrade({ ...grade, contrast })}
             />
             <CompactSlider
+              {...sliderTxProps}
               label="Parlak (High)"
               testId="grade-highlights-slider"
               value={grade.highlights ?? 0}
@@ -1031,6 +1088,7 @@ export default function GradeWorkspace({
               onChange={(highlights) => onGrade({ ...grade, highlights })}
             />
             <CompactSlider
+              {...sliderTxProps}
               label="Gölgeler (Shad)"
               testId="grade-shadows-slider"
               value={grade.shadows ?? 0}
@@ -1041,6 +1099,7 @@ export default function GradeWorkspace({
               onChange={(shadows) => onGrade({ ...grade, shadows })}
             />
             <CompactSlider
+              {...sliderTxProps}
               label="Vibrance (Canlılık)"
               testId="grade-vibrance-slider"
               value={grade.vibrance ?? 0}
@@ -1051,6 +1110,7 @@ export default function GradeWorkspace({
               onChange={(vibrance) => onGrade({ ...grade, vibrance })}
             />
             <CompactSlider
+              {...sliderTxProps}
               label="Doygunluk (Sat)"
               value={grade.saturation}
               min={0}
@@ -1064,6 +1124,7 @@ export default function GradeWorkspace({
 
           <div className="mt-1">
             <CompactSlider
+              {...sliderTxProps}
               label="Optik Vignette (Köşe Karartma)"
               testId="grade-vignette-slider"
               value={grade.vignette ?? 0}
@@ -1102,6 +1163,7 @@ export default function GradeWorkspace({
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
                   <CompactSlider
+                    {...sliderTxProps}
                     label="Hal. Eşik"
                     value={analog.halationThreshold}
                     min={10}
@@ -1112,6 +1174,7 @@ export default function GradeWorkspace({
                     onChange={(halationThreshold) => patchAnalog({ halationThreshold })}
                   />
                   <CompactSlider
+                    {...sliderTxProps}
                     label="Hal. Yoğunluk"
                     value={analog.halationIntensity}
                     min={0}
@@ -1122,6 +1185,7 @@ export default function GradeWorkspace({
                     onChange={(halationIntensity) => patchAnalog({ halationIntensity })}
                   />
                   <CompactSlider
+                    {...sliderTxProps}
                     label="Hal. Yarıçap"
                     value={analog.halationRadius}
                     min={0}
@@ -1132,6 +1196,7 @@ export default function GradeWorkspace({
                     onChange={(halationRadius) => patchAnalog({ halationRadius })}
                   />
                   <CompactSlider
+                    {...sliderTxProps}
                     label="Grain Miktar"
                     value={analog.grainAmount}
                     min={0}
@@ -1142,6 +1207,7 @@ export default function GradeWorkspace({
                     onChange={(grainAmount) => patchAnalog({ grainAmount })}
                   />
                   <CompactSlider
+                    {...sliderTxProps}
                     label="Grain Boyut"
                     value={analog.grainSize}
                     min={0}
@@ -1152,6 +1218,7 @@ export default function GradeWorkspace({
                     onChange={(grainSize) => patchAnalog({ grainSize })}
                   />
                   <CompactSlider
+                    {...sliderTxProps}
                     label="Pürüzlülük"
                     value={analog.grainRoughness}
                     min={0}
@@ -1171,12 +1238,13 @@ export default function GradeWorkspace({
         <VideoScopes
           videoRef={videoRef}
           media={media}
-          grade={grade}
-          activeLut={activeLut}
+          grade={displayGrade}
+          activeLut={effectiveLut}
           playing={playing}
           time={time}
           referenceStillUrl={stills[0]?.thumbnailDataUrl ?? null}
           splitCompare={compareMode !== 'none'}
+          registerFrameConsumer={registerScopeFrameConsumer}
           className="soft-card col-span-4 flex h-full flex-col justify-between overflow-hidden p-3.5"
         />
 

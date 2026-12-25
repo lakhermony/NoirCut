@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { wheelToRgbOffset, type WheelValue } from '../../../shared/color'
 
 const HEX_CLIP = 'polygon(50% 0%, 93.3% 25%, 93.3% 75%, 50% 100%, 6.7% 75%, 6.7% 25%)'
@@ -27,7 +27,19 @@ export default function ColorWheel({
   const ref = useRef<HTMLDivElement>(null)
   const draggingRef = useRef(false)
   const lastClientRef = useRef<{ x: number; y: number } | null>(null)
+  const escHandlerRef = useRef<((ev: KeyboardEvent) => void) | null>(null)
   const [dragging, setDragging] = useState(false)
+
+  const detachEsc = () => {
+    if (escHandlerRef.current) {
+      window.removeEventListener('keydown', escHandlerRef.current, true)
+      escHandlerRef.current = null
+    }
+  }
+
+  useEffect(() => {
+    return () => detachEsc()
+  }, [])
 
   const clampToHex = (xRaw: number, yRaw: number): [number, number] => {
     let x = xRaw
@@ -80,6 +92,7 @@ export default function ColorWheel({
     lastClientRef.current = { x: e.clientX, y: e.clientY }
     setDragging(true)
     onBeginTransaction?.('Renk Düzenleme')
+    detachEsc()
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape' && draggingRef.current) {
         ev.preventDefault()
@@ -87,9 +100,10 @@ export default function ColorWheel({
         lastClientRef.current = null
         setDragging(false)
         onAbortTransaction?.()
-        window.removeEventListener('keydown', onKeyDown, true)
+        detachEsc()
       }
     }
+    escHandlerRef.current = onKeyDown
     window.addEventListener('keydown', onKeyDown, true)
     move(e)
   }
@@ -99,6 +113,7 @@ export default function ColorWheel({
     draggingRef.current = false
     lastClientRef.current = null
     setDragging(false)
+    detachEsc()
     onCommitTransaction?.()
     try {
       ;(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)

@@ -593,6 +593,24 @@ export function usePlayer(
     masterClockRef.current = new PlaybackClock()
   }
 
+  // Oynatma sırasında renk/klip ayarları değiştiğinde RAF döngüsünü ve saati yeniden başlatmamak için canlı ref
+  const playbackDepsRef = useRef({
+    total,
+    syncAllAt,
+    getVisualStackAt,
+    orderedVideoLanesAsc,
+    lanes,
+    clips
+  })
+  playbackDepsRef.current = {
+    total,
+    syncAllAt,
+    getVisualStackAt,
+    orderedVideoLanesAsc,
+    lanes,
+    clips
+  }
+
   // Doğrudan oynatma döngüsü (J/K/L shuttle hız çarpanı destekli)
   useEffect(() => {
     const clock = masterClockRef.current!
@@ -615,21 +633,30 @@ export function usePlayer(
         return
       }
 
+      const {
+        total: curTotal,
+        syncAllAt: curSyncAllAt,
+        getVisualStackAt: curGetVisualStackAt,
+        orderedVideoLanesAsc: curOrderedVideoLanesAsc,
+        lanes: curLanes,
+        clips: curClips
+      } = playbackDepsRef.current
+
       const rate = shuttleRateRef.current || 1
       clock.setAudioSource(noirAudioEngine.getAudioContext())
       clock.setRate(rate)
       const nextT = clock.getTime()
 
-      if (rate > 0 && (total <= 0 || nextT >= total)) {
-        timeRef.current = total
-        anchorTimeRef.current = total
-        notifyTimeListeners(total)
-        setTime(total)
+      if (rate > 0 && (curTotal <= 0 || nextT >= curTotal)) {
+        timeRef.current = curTotal
+        anchorTimeRef.current = curTotal
+        notifyTimeListeners(curTotal)
+        setTime(curTotal)
         playingRef.current = false
         shuttleRateRef.current = 0
         setPlaying(false)
         setShuttleRate(0)
-        syncAllAt(total, false)
+        curSyncAllAt(curTotal, false)
         return
       }
 
@@ -642,25 +669,25 @@ export function usePlayer(
         shuttleRateRef.current = 0
         setPlaying(false)
         setShuttleRate(0)
-        syncAllAt(0, false, true)
+        curSyncAllAt(0, false, true)
         return
       }
 
       timeRef.current = nextT
       notifyTimeListeners(nextT)
-      syncAllAt(nextT, true)
+      curSyncAllAt(nextT, true)
 
       // Oynatma sırasında yalnızca aktif taban klip veya üst katman (overlay/jenerik) sınır geçişinde React state'ini senkronize et
-      const nextStack = getVisualStackAt(nextT)
+      const nextStack = curGetVisualStackAt(nextT)
       const nextPrimaryId = nextStack[0]?.id ?? null
       const nextOverlayKey = nextStack
         .slice(1)
         .map((c) => c.id)
         .join(',')
       let nextCreditId: string | null = null
-      for (const laneId of orderedVideoLanesAsc) {
-        if (!isLaneAudible(lanes, laneId)) continue
-        const c = clipAt(clips, laneId, nextT)
+      for (const laneId of curOrderedVideoLanesAsc) {
+        if (!isLaneAudible(curLanes, laneId)) continue
+        const c = clipAt(curClips, laneId, nextT)
         if (c && isCreditClip(c)) nextCreditId = c.id
       }
       if (
@@ -679,7 +706,7 @@ export function usePlayer(
 
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [playing, total, syncAllAt, getVisualStackAt, mediaMap, notifyTimeListeners, orderedVideoLanesAsc, lanes, clips])
+  }, [playing, notifyTimeListeners])
 
   const snapPlayheadToCurrentVideoFrame = useCallback(() => {
     const curVClip = getVisualStackAt(timeRef.current)[0]

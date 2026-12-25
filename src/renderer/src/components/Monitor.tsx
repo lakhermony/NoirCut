@@ -79,6 +79,7 @@ export default function Monitor({
   externalWipe,
   onWipeChange,
   forceWebGL = false,
+  onWebGLFrameRendered,
   proxyPlaybackMode = 'auto',
   onProxyPlaybackModeChange,
   proxyScale = '1/2',
@@ -157,6 +158,10 @@ export default function Monitor({
   externalWipe?: number
   onWipeChange?: (pct: number) => void
   forceWebGL?: boolean
+  onWebGLFrameRendered?: (
+    canvas: HTMLCanvasElement,
+    meta: { isPlaying: boolean; falseColor: boolean }
+  ) => void
   proxyPlaybackMode?: ProxyPlaybackMode
   onProxyPlaybackModeChange?: (mode: ProxyPlaybackMode) => void
   proxyScale?: ProxyResolutionScale
@@ -266,6 +271,8 @@ export default function Monitor({
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
+  const onWebGLFrameRenderedRef = useRef(onWebGLFrameRendered)
+  onWebGLFrameRenderedRef.current = onWebGLFrameRendered
   const imgRef = useRef<HTMLImageElement | null>(null)
   const slotARef = useRef<HTMLVideoElement | null>(null)
   const slotBRef = useRef<HTMLVideoElement | null>(null)
@@ -647,7 +654,13 @@ export default function Monitor({
           displaySizeRef.current.w,
           displaySizeRef.current.h
         )
-        if (ok) setWebglDrawn(true)
+        if (ok) {
+          setWebglDrawn(true)
+          const canvas = canvasRef.current
+          if (canvas && canvas.width > 0 && canvas.height > 0) {
+            onWebGLFrameRenderedRef.current?.(canvas, { isPlaying: isPl, falseColor: fc })
+          }
+        }
       } catch (err) {
         console.error('[NoirCut] WebGL render hatası:', err)
         setWebglReady(false)
