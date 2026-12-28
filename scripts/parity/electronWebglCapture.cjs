@@ -11,6 +11,11 @@ const cfg = JSON.parse(readFileSync(configPath, 'utf8'))
 
 app.disableHardwareAcceleration = () => {}
 app.commandLine.appendSwitch('use-gl', 'angle')
+if (process.env.CI === 'true') {
+  app.commandLine.appendSwitch('no-sandbox')
+  app.commandLine.appendSwitch('use-angle', 'swiftshader')
+  app.commandLine.appendSwitch('enable-unsafe-swiftshader')
+}
 app.commandLine.appendSwitch('enable-webgl')
 app.commandLine.appendSwitch('ignore-gpu-blocklist')
 

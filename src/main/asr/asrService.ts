@@ -165,7 +165,7 @@ async function ensureWhisperCliBinary(
     onProgress(96, 'Whisper.cpp motoru çıkarılıyor…')
 
     if (isWin) {
-      const ext = spawnSync(
+      const ext = await runProcess(
         'powershell.exe',
         [
           '-NoProfile',
@@ -173,15 +173,20 @@ async function ensureWhisperCliBinary(
           '-Command',
           `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${binDir.replace(/'/g, "''")}' -Force`
         ],
-        { encoding: 'utf8', windowsHide: true }
+        { signal }
       )
-      if (ext.status !== 0) {
+      if (ext.aborted || signal.aborted) {
+        await cleanupArchive()
+        return { ok: false, canceled: true }
+      }
+      if (ext.code !== 0) {
         // Fallback: Windows 10/11 built-in bsdtar
-        const tarRes = spawnSync('tar', ['-xf', archivePath, '-C', binDir], {
-          encoding: 'utf8',
-          windowsHide: true
-        })
-        if (tarRes.status !== 0) {
+        const tarRes = await runProcess('tar', ['-xf', archivePath, '-C', binDir], { signal })
+        if (tarRes.aborted || signal.aborted) {
+          await cleanupArchive()
+          return { ok: false, canceled: true }
+        }
+        if (tarRes.code !== 0) {
           await cleanupArchive()
           return {
             ok: false,
@@ -190,11 +195,16 @@ async function ensureWhisperCliBinary(
         }
       }
     } else {
-      const tarRes = spawnSync('tar', ['-xzf', archivePath, '--strip-components=1', '-C', binDir], {
-        encoding: 'utf8',
-        windowsHide: true
-      })
-      if (tarRes.status !== 0) {
+      const tarRes = await runProcess(
+        'tar',
+        ['-xzf', archivePath, '--strip-components=1', '-C', binDir],
+        { signal }
+      )
+      if (tarRes.aborted || signal.aborted) {
+        await cleanupArchive()
+        return { ok: false, canceled: true }
+      }
+      if (tarRes.code !== 0) {
         await cleanupArchive()
         return {
           ok: false,

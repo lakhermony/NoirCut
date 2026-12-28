@@ -27,6 +27,7 @@
 - `project:archive`: `project` nesnesi doğrulanır; `mediaRefs` içindeki kaynak yollarının mutlak olması ve kopyalanan dosya adlarının hedef arşiv `media/` klasörü dışına çıkmaması (`basename` + `resolve` sınırı) denetlenir.
 - `snapshot:save`: `dataUrl` yalnızca `data:image/png;base64,` önekiyle kabul edilir; `defaultName` dosya adı `basename` ve güvenli karakter filtresiyle temizlenir.
 - `updater:check`, `updater:download`, `updater:quit-and-install`: renderer'dan herhangi bir argüman veya kaynak URL parametresi kabul edilmez (`assertNoUpdaterArgs`).
+- `grade:readCubeLut`: `resolveSafeStoredLutPath` ile yalnızca `userData/luts` dizini içindeki `.cube` dosyalarına izin verilir; üst dizine geçiş (`../`) ve keyfi dosya okuma reddedilir.
 
 ## Otomatik Güncelleyici Güvenlik Modeli (`electron-updater`)
 

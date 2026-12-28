@@ -91,6 +91,7 @@ import {
 } from './media/media-analysis'
 
 import { resolveChromiumFlags } from './security/chromium-flags'
+import { resolveSafeStoredLutPath } from './security/lut-path-guard'
 
 // Özel protokol 'ready' öncesi kaydedilmek zorunda
 registerMediaScheme()
@@ -750,11 +751,15 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('grade:readCubeLut', async (_e, storedPath: string) => {
     try {
-      if (!storedPath || !existsSync(storedPath)) {
+      const checked = resolveSafeStoredLutPath(storedPath, getLutsStorageDir())
+      if (!checked.ok) {
+        return { ok: false, error: checked.error }
+      }
+      if (!existsSync(checked.resolvedPath)) {
         return { ok: false, error: 'LUT dosyası bulunamadı.' }
       }
-      const raw = await readFile(storedPath, 'utf-8')
-      const name = basename(storedPath).replace(/\.cube$/i, '') || 'LUT'
+      const raw = await readFile(checked.resolvedPath, 'utf-8')
+      const name = basename(checked.resolvedPath).replace(/\.cube$/i, '') || 'LUT'
       const parsed = parseCubeLutStrict(raw, `lut_${name}`, name)
       return {
         ok: true,
@@ -765,7 +770,7 @@ app.whenReady().then(async () => {
           data: parsed.data,
           domainMin: parsed.domainMin,
           domainMax: parsed.domainMax,
-          storedPath
+          storedPath: checked.resolvedPath
         }
       }
     } catch (err) {

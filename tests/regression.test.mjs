@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 43
+const TOTAL_SUITES = 44
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -80,6 +80,7 @@ async function runAllTests() {
         join(ROOT, 'src/main/export/vaapi-device.ts'),
         join(ROOT, 'src/main/export/export-filters.ts'),
         join(ROOT, 'src/main/security/chromium-flags.ts'),
+        join(ROOT, 'src/main/security/lut-path-guard.ts'),
         join(ROOT, 'src/main/updater-state.ts'),
         '--outDir',
         COMPILED_DIR,
@@ -3179,6 +3180,18 @@ async function runAllTests() {
     )
     assert.ok(centerLensDiff < 2, `Merkez keskin kalmalı: ${centerLensDiff}`)
     console.log(`[PASS] 43/${TOTAL_SUITES} Gerçek FFmpeg Optik Eşliği (Bleach Bypass, Anamorphic Streak, Lens Softness)`)
+
+    // 44. grade:readCubeLut Path-Traversal & Extension Guard
+    const { resolveSafeStoredLutPath } = require(join(COMPILED_DIR, 'main/security/lut-path-guard.js'))
+    const mockLutsDir = join(TEMP_ROOT, 'luts')
+    const okLut = resolveSafeStoredLutPath(join(mockLutsDir, 'kodak_2383.cube'), mockLutsDir)
+    assert.equal(okLut.ok, true)
+    assert.equal(resolveSafeStoredLutPath(join(mockLutsDir, '..', 'secret.cube'), mockLutsDir).ok, false)
+    assert.equal(resolveSafeStoredLutPath('/etc/passwd', mockLutsDir).ok, false)
+    assert.equal(resolveSafeStoredLutPath(join(mockLutsDir, 'not-a-lut.txt'), mockLutsDir).ok, false)
+    assert.equal(resolveSafeStoredLutPath('', mockLutsDir).ok, false)
+    assert.equal(resolveSafeStoredLutPath(null, mockLutsDir).ok, false)
+    console.log(`[PASS] 44/${TOTAL_SUITES} grade:readCubeLut Path-Traversal ve Uzantı Koruması`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {
