@@ -113,7 +113,9 @@ const api: NoirCutApi = {
   relinkScanFolder: (missingMediaList, rootFolderPath) =>
     ipcRenderer.invoke('relink:scanFolder', { missingMediaList, rootFolderPath }),
   relinkSelectFile: (defaultName) => ipcRenderer.invoke('relink:selectFile', defaultName),
-  relinkApply: (entries) => ipcRenderer.invoke('relink:apply', entries)
+  relinkApply: (entries) => ipcRenderer.invoke('relink:apply', entries),
+  inspectCacheUsage: () => ipcRenderer.invoke('cache:inspect'),
+  clearCacheCategories: (categories) => ipcRenderer.invoke('cache:clear', categories)
 }
 
 contextBridge.exposeInMainWorld('noircut', api)

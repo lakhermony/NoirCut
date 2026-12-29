@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 46
+const TOTAL_SUITES = 47
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -50,6 +50,8 @@ async function runAllTests() {
         join(ROOT, 'src/core/legacy-adapter.ts'),
         join(ROOT, 'src/shared/timeline.ts'),
         join(ROOT, 'src/shared/graphEditor.ts'),
+        join(ROOT, 'src/shared/cacheManager.ts'),
+        join(ROOT, 'src/main/persistence/cache-service.ts'),
     join(ROOT, 'src/shared/timelineClipboard.ts'),
     join(ROOT, 'src/shared/timelineInvariants.ts'),
     join(ROOT, 'src/shared/projectSchemaMigration.ts'),
@@ -3442,6 +3444,97 @@ async function runAllTests() {
     assert.equal(diamonds.length, 4)
     assert.ok(diamonds[0].channels.includes('scale') && diamonds[0].channels.includes('speed'))
     console.log(`[PASS] 46/${TOTAL_SUITES} Görsel Keyframe & Hız Eğrisi (Graph Editor) Matematik, SVG & Elmas Kümeleme`)
+
+    // -------------------------------------------------------------------------
+    // 47. 4K / Ağır Medya Akıllı Proxy Sınıflandırması & Gerçek Disk Önbellek Yönetimi
+    // -------------------------------------------------------------------------
+    const cacheSharedMod = require(join(COMPILED_DIR, 'shared/cacheManager.js'))
+    const cacheSvcMod = require(join(COMPILED_DIR, 'main/persistence/cache-service.js'))
+    const { classifyHeavyMedia, findHeavyMediaNeedingProxy, formatBytes } = cacheSharedMod
+    const { inspectCacheUsageWithPaths, clearCacheCategoriesWithPaths } = cacheSvcMod
+
+    assert.equal(formatBytes(0), '0 B')
+    assert.equal(formatBytes(1536), '1.5 KB')
+    assert.equal(formatBytes(5 * 1024 * 1024), '5.0 MB')
+
+    const m4k = {
+      id: 'm_4k',
+      path: '/tmp/a.mp4',
+      name: 'drone_4k.mp4',
+      mediaKind: 'video',
+      duration: 20,
+      width: 3840,
+      height: 2160,
+      codec: 'hevc',
+      fps: 30,
+      hasAudio: true,
+      audioCodec: 'aac',
+      thumbnail: null,
+      url: 'noircut-media://m_4k',
+      needsProxy: true,
+      proxyState: 'none',
+      proxyProgress: 0,
+      proxyUrl: null
+    }
+    const m1080Light = {
+      ...m4k,
+      id: 'm_1080',
+      name: 'light.mp4',
+      width: 1920,
+      height: 1080,
+      codec: 'h264',
+      fileSize: 10 * 1024 * 1024,
+      needsProxy: false
+    }
+    const mReadyProxy = { ...m4k, id: 'm_ready', proxyState: 'ready', proxyProgress: 1 }
+
+    const a4k = classifyHeavyMedia(m4k)
+    assert.equal(a4k.isHeavy, true)
+    assert.equal(a4k.recommendedScale, '1/4')
+    assert.equal(a4k.needsGeneration, true)
+    assert.equal(classifyHeavyMedia(m1080Light).isHeavy, false)
+    assert.equal(classifyHeavyMedia(mReadyProxy).needsGeneration, false)
+
+    const summary = findHeavyMediaNeedingProxy([m4k, m1080Light, mReadyProxy])
+    assert.deepEqual(summary.mediaIds, ['m_4k'])
+    assert.equal(summary.recommendedScale, '1/4')
+
+    // Gerçek dosya sistemi üzerinde önbellek tarama ve seçici temizlik
+    const cacheRoot = join(TEMP_ROOT, 'cache-test')
+    const cPaths = {
+      proxies: join(cacheRoot, 'proxy-cache'),
+      autosaves: join(cacheRoot, 'autosaves'),
+      backups: join(cacheRoot, 'backups'),
+      tempRoot: join(cacheRoot, 'tmp')
+    }
+    mkdirSync(cPaths.proxies, { recursive: true })
+    mkdirSync(cPaths.autosaves, { recursive: true })
+    mkdirSync(cPaths.backups, { recursive: true })
+    mkdirSync(join(cPaths.tempRoot, 'noircut-lut-test1'), { recursive: true })
+    mkdirSync(join(cPaths.tempRoot, 'unrelated-app-dir'), { recursive: true })
+
+    writeFileSync(join(cPaths.proxies, 'p1.mp4'), Buffer.alloc(4096, 1))
+    writeFileSync(join(cPaths.autosaves, 'a1.json'), Buffer.alloc(1024, 2))
+    writeFileSync(join(cPaths.backups, 'b1.json'), Buffer.alloc(2048, 3))
+    writeFileSync(join(cPaths.tempRoot, 'noircut-lut-test1', 'g.cube'), Buffer.alloc(512, 4))
+    writeFileSync(join(cPaths.tempRoot, 'unrelated-app-dir', 'keep.txt'), Buffer.alloc(999, 5))
+
+    const rep1 = await inspectCacheUsageWithPaths(cPaths)
+    assert.equal(rep1.totalBytes, 4096 + 1024 + 2048 + 512)
+    assert.equal(rep1.totalFiles, 4)
+
+    // Yalnızca proxies + temp temizle -> autosaves + backups + unrelated-app-dir korunmalı
+    const clr1 = await clearCacheCategoriesWithPaths(cPaths, ['proxies', 'temp'])
+    assert.equal(clr1.ok, true)
+    assert.equal(clr1.freedBytes, 4096 + 512)
+    assert.equal(clr1.usage.totalBytes, 1024 + 2048)
+    assert.equal(existsSync(join(cPaths.tempRoot, 'unrelated-app-dir', 'keep.txt')), true)
+
+    // Kalanları temizle -> 0 byte
+    const clr2 = await clearCacheCategoriesWithPaths(cPaths, ['autosaves', 'backups'])
+    assert.equal(clr2.ok, true)
+    assert.equal(clr2.usage.totalBytes, 0)
+    console.log(`[PASS] 47/${TOTAL_SUITES} 4K / Ağır Medya Akıllı Proxy Önerisi & Gerçek Disk Önbellek Yönetimi`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

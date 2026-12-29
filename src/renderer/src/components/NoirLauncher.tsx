@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import noircutLogo from '../assets/noircut-logo.png'
+import {
+  formatBytes,
+  type CacheCategoryId,
+  type CacheUsageReport
+} from '../../../shared/cacheManager'
 import type {
   AutosaveStatus,
   EngineInfo,
@@ -87,8 +92,8 @@ export default function NoirLauncher({
   const gpu = useMemo(() => detectWebGL2(), [])
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({
     state: 'idle',
-    currentVersion: appVersion || '1.0.25',
-    message: `NoirCut v${appVersion || '1.0.25'} — Güncellemeleri denetlemek için aşağıdaki butona tıklayın`
+    currentVersion: appVersion || '1.0.26',
+    message: `NoirCut v${appVersion || '1.0.26'} — Güncellemeleri denetlemek için aşağıdaki butona tıklayın`
   })
 
   useEffect(() => {
@@ -107,8 +112,50 @@ export default function NoirLauncher({
 
   if (!open) return null
 
-  const versionLabel = `v${updateStatus.currentVersion || appVersion || '1.0.25'} Studio`
+  const versionLabel = `v${updateStatus.currentVersion || appVersion || '1.0.26'} Studio`
   const ffmpegReady = engine && engine.source !== 'missing'
+
+  const [cacheReport, setCacheReport] = useState<CacheUsageReport | null>(null)
+  const [cacheBusy, setCacheBusy] = useState(false)
+  const [cacheNotice, setCacheNotice] = useState<string | null>(null)
+
+  const refreshCacheUsage = async () => {
+    if (!window.noircut?.inspectCacheUsage) return
+    setCacheBusy(true)
+    try {
+      const rep = await window.noircut.inspectCacheUsage()
+      if (rep) setCacheReport(rep)
+    } catch {
+      // yoksay
+    } finally {
+      setCacheBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    void refreshCacheUsage()
+  }, [])
+
+  const handleClearCache = async (cats: CacheCategoryId[]) => {
+    if (!window.noircut?.clearCacheCategories || cacheBusy) return
+    setCacheBusy(true)
+    setCacheNotice(null)
+    try {
+      const res = await window.noircut.clearCacheCategories(cats)
+      if (res?.usage) setCacheReport(res.usage)
+      if (res?.ok) {
+        setCacheNotice(
+          res.freedBytes > 0
+            ? `${formatBytes(res.freedBytes)} (${res.removedFiles} dosya) temizlendi.`
+            : 'Seçili önbellek zaten temiz.'
+        )
+      }
+    } catch {
+      setCacheNotice('Önbellek temizlenirken bir hata oluştu.')
+    } finally {
+      setCacheBusy(false)
+    }
+  }
 
   const handleCheckUpdates = async () => {
     if (!window.noircut?.checkForUpdates) return
@@ -332,6 +379,90 @@ export default function NoirLauncher({
                     : 'İndir ve Yeniden Başlat'}
                 </button>
               )}
+            </div>
+          </div>
+
+          {/* Önbellek & Disk Yönetimi Kartı */}
+          <div
+            data-testid="launcher-cache-panel"
+            className="soft-card flex flex-col gap-2.5 rounded-[20px] bg-[#1B1E24] p-4"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-sky-400" />
+                <span className="text-[11px] font-semibold tracking-wider text-[#F1F2EE] uppercase">
+                  Önbellek & Geçici Dosyalar
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span
+                  data-testid="launcher-cache-total"
+                  className="rounded-full bg-[#242830] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-sky-300"
+                >
+                  {cacheReport ? formatBytes(cacheReport.totalBytes) : 'Hesaplanıyor…'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void refreshCacheUsage()}
+                  disabled={cacheBusy}
+                  title="Önbellek boyutunu yeniden tara"
+                  className="rounded-full bg-[#242830] px-2 py-0.5 text-[9.5px] text-[#9298A3] transition hover:text-white disabled:opacity-40"
+                >
+                  ↻
+                </button>
+              </div>
+            </div>
+
+            {cacheReport && (
+              <div className="grid grid-cols-2 gap-1.5">
+                {cacheReport.categories.map((cat) => (
+                  <div
+                    key={cat.id}
+                    className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-[#13161B] px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-[9.5px] font-medium text-white/80">
+                        {cat.id === 'proxies'
+                          ? 'Smart Proxy'
+                          : cat.id === 'autosaves'
+                            ? 'Oto Yedekler'
+                            : cat.id === 'backups'
+                              ? 'Proje Yedekleri'
+                              : 'Geçici Render'}
+                      </div>
+                      <div className="font-mono text-[9px] text-white/45">
+                        {formatBytes(cat.bytes)} · {cat.fileCount} dosya
+                      </div>
+                    </div>
+                    {cat.bytes > 0 && (
+                      <button
+                        type="button"
+                        data-testid={`cache-clear-${cat.id}`}
+                        disabled={cacheBusy}
+                        onClick={() => void handleClearCache([cat.id])}
+                        className="ml-1 shrink-0 rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[8.5px] text-white/70 transition hover:border-rose-400/50 hover:text-rose-300 disabled:opacity-35"
+                      >
+                        Sil
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <span className="truncate text-[9.5px] text-[#9298A3]">
+                {cacheNotice ?? 'Proje (.noircut) ve .cube LUT dosyalarınız korunur.'}
+              </span>
+              <button
+                type="button"
+                data-testid="launcher-cache-clear-all-btn"
+                disabled={cacheBusy || !cacheReport || cacheReport.totalBytes === 0}
+                onClick={() => void handleClearCache(['proxies', 'autosaves', 'backups', 'temp'])}
+                className="shrink-0 rounded-full border border-white/15 bg-[#242830] px-3 py-1 text-[9.5px] font-semibold text-white/85 transition hover:border-rose-400/50 hover:bg-rose-500/15 hover:text-rose-200 disabled:opacity-35"
+              >
+                {cacheBusy ? 'Temizleniyor…' : 'Tümünü Temizle'}
+              </button>
             </div>
           </div>
         </div>

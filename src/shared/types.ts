@@ -1,4 +1,9 @@
 /** Main <-> Renderer arasında paylaşılan tipler */
+import type {
+  CacheCategoryId,
+  CacheClearResult,
+  CacheUsageReport
+} from './cacheManager'
 import type { Lut3D } from './lut'
 import type { NoirCutProject } from './project'
 import type {
@@ -463,4 +468,7 @@ export interface NoirCutApi {
   ) => Promise<RelinkScanResult>
   relinkSelectFile?: (defaultName?: string) => Promise<string | null>
   relinkApply?: (entries: RelinkApplyEntry[]) => Promise<RelinkApplyResult>
+  /** Önbellek & Geçici Dosya Boyutu / Temizleme IPC kanalları */
+  inspectCacheUsage?: () => Promise<CacheUsageReport>
+  clearCacheCategories?: (categories: CacheCategoryId[]) => Promise<CacheClearResult>
 }

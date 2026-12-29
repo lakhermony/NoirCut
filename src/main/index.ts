@@ -54,6 +54,12 @@ import {
 } from './media/media-service'
 import { scanFolderForMissingMedia } from './media/media-relink'
 import {
+  clearCacheCategoriesWithPaths,
+  inspectCacheUsageWithPaths,
+  resolveDefaultCachePaths
+} from './persistence/cache-service'
+import type { CacheCategoryId } from '../shared/cacheManager'
+import {
   dismissAutosaveRecovery,
   getAutosaveStatus,
   markCleanExitSync,
@@ -809,6 +815,21 @@ app.whenReady().then(async () => {
   ipcMain.handle('updater:quit-and-install', (_e, ...args: unknown[]) => {
     assertNoUpdaterArgs(args)
     return quitAndInstallAppUpdate()
+  })
+
+  ipcMain.handle('cache:inspect', async () => {
+    const paths = resolveDefaultCachePaths(app.getPath('userData'), getProxyConfig().proxyDir)
+    return inspectCacheUsageWithPaths(paths)
+  })
+  ipcMain.handle('cache:clear', async (_e, categories: CacheCategoryId[]) => {
+    const paths = resolveDefaultCachePaths(app.getPath('userData'), getProxyConfig().proxyDir)
+    const valid: CacheCategoryId[] = Array.isArray(categories)
+      ? categories.filter(
+          (c): c is CacheCategoryId =>
+            c === 'proxies' || c === 'autosaves' || c === 'backups' || c === 'temp'
+        )
+      : []
+    return clearCacheCategoriesWithPaths(paths, valid)
   })
 
   initAutoUpdater()

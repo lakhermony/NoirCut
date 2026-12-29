@@ -1,4 +1,5 @@
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
+import { findHeavyMediaNeedingProxy } from '../../../shared/cacheManager'
 import { CREDIT_TEMPLATES, type CreditTemplateId } from '../../../shared/credits'
 import type { MediaItem } from '../../../shared/types'
 import { fmtDuration } from '../lib/format'
@@ -19,7 +20,8 @@ function LeftPanel({
   onRemoveMedia,
   onDismissErrors,
   activeCreditTemplate,
-  onSelectCreditTemplate
+  onSelectCreditTemplate,
+  onSmartProxyGenerate
 }: {
   tab: Tab
   width?: number
@@ -34,10 +36,12 @@ function LeftPanel({
   onDismissErrors: () => void
   activeCreditTemplate: CreditTemplateId
   onSelectCreditTemplate: (id: CreditTemplateId) => void
+  onSmartProxyGenerate?: (mediaIds: string[], scale: '1/2' | '1/4') => void
 }) {
   const [collapsed, setCollapsed] = useState(false)
   const [mediaFilter, setMediaFilter] = useState<'all' | 'video' | 'audio' | 'image'>('all')
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; mediaId: string } | null>(null)
+  const [dismissedProxySig, setDismissedProxySig] = useState<string>('')
 
   useEffect(() => {
     if (!ctxMenu) return
@@ -49,7 +53,25 @@ function LeftPanel({
       window.removeEventListener('blur', close)
     }
   }, [ctxMenu])
-  const rawMedia = media.filter((m) => !m.id.startsWith('sfx-'))
+  const rawMedia = useMemo(() => media.filter((m) => !m.id.startsWith('sfx-')), [media])
+  const heavySummary = useMemo(() => findHeavyMediaNeedingProxy(rawMedia), [rawMedia])
+  const heavySig = heavySummary.mediaIds.join(',')
+  const showProxySuggestion =
+    Boolean(onSmartProxyGenerate) &&
+    heavySummary.items.length > 0 &&
+    heavySig !== dismissedProxySig
+  const buildingProxies = useMemo(
+    () => rawMedia.filter((m) => m.proxyState === 'building'),
+    [rawMedia]
+  )
+  const avgProxyPct =
+    buildingProxies.length > 0
+      ? Math.round(
+          (buildingProxies.reduce((acc, m) => acc + (m.proxyProgress || 0), 0) /
+            buildingProxies.length) *
+            100
+        )
+      : 0
   const videoMedia = rawMedia.filter((m) => {
     if (mediaFilter === 'all') return true
     const ext = (m.path?.split('.').pop() || m.name.split('.').pop() || '').toLowerCase()
@@ -144,6 +166,63 @@ function LeftPanel({
           {rawMedia.length}
         </span>
       </div>
+
+      {/* 4K / Ağır Medya Akıllı Proxy Önerisi */}
+      {showProxySuggestion && (
+        <div
+          data-testid="smart-proxy-suggestion-banner"
+          className="mx-3 mb-2 rounded-xl border border-amber-400/35 bg-amber-400/[0.08] p-2.5 text-[10px]"
+        >
+          <div className="flex items-start justify-between gap-1.5">
+            <div className="min-w-0">
+              <div className="font-semibold text-amber-300">
+                ⚡ {heavySummary.items.length} ağır medya algılandı
+              </div>
+              <div className="truncate text-[9px] text-white/65">
+                {heavySummary.reasons.join(' · ')}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDismissedProxySig(heavySig)}
+              title="Öneriyi gizle"
+              className="rounded px-1 text-[11px] text-white/45 hover:text-white"
+            >
+              ×
+            </button>
+          </div>
+          <button
+            type="button"
+            data-testid="smart-proxy-generate-btn"
+            onClick={() => {
+              onSmartProxyGenerate?.(heavySummary.mediaIds, heavySummary.recommendedScale)
+              setDismissedProxySig(heavySig)
+            }}
+            className="mt-2 w-full rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[10px] font-bold text-[var(--accent-fg)] transition hover:brightness-110"
+          >
+            Arka Planda Proxy Üret ({heavySummary.recommendedScale})
+          </button>
+        </div>
+      )}
+
+      {/* Aktif Proxy Üretim İlerleme Şeridi */}
+      {buildingProxies.length > 0 && (
+        <div
+          data-testid="proxy-building-progress"
+          className="mx-3 mb-2 rounded-xl border border-[var(--accent)]/30 bg-[var(--accent)]/[0.06] px-2.5 py-1.5 text-[9.5px]"
+        >
+          <div className="mb-1 flex items-center justify-between font-mono text-[var(--accent)]">
+            <span>Proxy hazırlanıyor ({buildingProxies.length})</span>
+            <span>%{avgProxyPct}</span>
+          </div>
+          <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
+            <div
+              className="h-full rounded-full bg-[var(--accent)] transition-all duration-200"
+              style={{ width: `${Math.max(4, avgProxyPct)}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {errors.length > 0 && (
         <div className="mx-3 mb-2 rounded-md border border-crimson/40 bg-crimson/10 p-2 text-[10px] text-crimson">

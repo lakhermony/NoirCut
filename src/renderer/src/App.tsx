@@ -272,7 +272,7 @@ export default function App() {
   const [statusToast, setStatusToast] = useState<string | null>(null)
   const [wbPickerActive, setWbPickerActive] = useState(false)
   const [showLauncher, setShowLauncher] = useState(true)
-  const [appVersion, setAppVersion] = useState('1.0.25')
+  const [appVersion, setAppVersion] = useState('1.0.26')
 
   useEffect(() => {
     window.noircut?.getAppVersion?.().then((v) => {
@@ -309,6 +309,21 @@ export default function App() {
       setStatusToast('Proxy üretilecek video bulunamadı')
     }
   }, [proxyScale])
+
+  const handleSmartProxyGenerate = useCallback(
+    async (mediaIds: string[], scale: '1/2' | '1/4') => {
+      setProxyScale(scale)
+      setProxyPlaybackMode('auto')
+      void window.noircut?.setProxyConfig?.({ resolutionScale: scale, playbackMode: 'auto' })
+      const res = await window.noircut?.generateBatchProxies?.(mediaIds, scale)
+      if (res && res.started > 0) {
+        setStatusToast(`⚡ ${res.started} ağır medya için arka plan proxy başlatıldı (${scale})`)
+      } else {
+        setStatusToast('Seçili klipler için proxy zaten hazır veya kuyrukta')
+      }
+    },
+    []
+  )
 
   const makeClip = useCallback(
     (m: MediaItem, lane: LaneId, start: number): TimelineClip => ({
@@ -2362,6 +2377,7 @@ export default function App() {
                     onDismissErrors={lib.clearErrors}
                     activeCreditTemplate={activeCredit.templateId}
                     onSelectCreditTemplate={handleSelectCreditTemplate}
+                    onSmartProxyGenerate={handleSmartProxyGenerate}
                   />
                 )}
             <div
