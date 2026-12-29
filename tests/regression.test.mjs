@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 45
+const TOTAL_SUITES = 46
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -49,6 +49,7 @@ async function runAllTests() {
         join(ROOT, 'src/core/clip-ops.ts'),
         join(ROOT, 'src/core/legacy-adapter.ts'),
         join(ROOT, 'src/shared/timeline.ts'),
+        join(ROOT, 'src/shared/graphEditor.ts'),
     join(ROOT, 'src/shared/timelineClipboard.ts'),
     join(ROOT, 'src/shared/timelineInvariants.ts'),
     join(ROOT, 'src/shared/projectSchemaMigration.ts'),
@@ -3359,6 +3360,88 @@ async function runAllTests() {
       )
     }
     console.log(`[PASS] 45/${TOTAL_SUITES} Gerçek FFmpeg V2/V3 Blend Mode Kompozitör & Piksel Eşliği (Screen/Multiply/Add/Overlay)`)
+
+    // -------------------------------------------------------------------------
+    // 46. Görsel Keyframe & Hız Eğrisi (Graph Editor) Matematik & Kanal Adaptörleri
+    // -------------------------------------------------------------------------
+    const graphMod = require(join(COMPILED_DIR, 'shared/graphEditor.js'))
+    const {
+      GRAPH_CHANNELS,
+      extractClipGraphPoints,
+      applyClipGraphPoints,
+      evaluateGraphCurveAt,
+      buildGraphSvgPath,
+      collectAllClipDiamondMarkers
+    } = graphMod
+    assert.equal(GRAPH_CHANNELS.length, 7)
+
+    const gClip = {
+      id: 'gc1',
+      mediaId: 'm1',
+      lane: 'V1',
+      name: 'GraphTest',
+      start: 2,
+      in: 0,
+      duration: 6,
+      gainDb: 0,
+      fadeIn: 0,
+      fadeOut: 0,
+      audioDetached: false,
+      speed: 100,
+      transform: { scale: 100, posX: 0, posY: 0, rotation: 0, opacity: 100 }
+    }
+
+    // 1) Scale keyframe yaz/oku + başka kanalı koruma
+    const scalePatch = applyClipGraphPoints(gClip, 'scale', [
+      { id: 's1', time: 0, value: 100, easing: 'easeInOut' },
+      { id: 's2', time: 3, value: 160, easing: 'linear' }
+    ])
+    const gClip2 = { ...gClip, ...scalePatch }
+    const speedPatch = applyClipGraphPoints(gClip2, 'speed', [
+      { id: 'sr1', time: 0, value: 120, easing: 'easeInOut' },
+      { id: 'sr2', time: 3, value: 40, easing: 'easeInOut' },
+      { id: 'sr3', time: 6, value: 180, easing: 'easeInOut' }
+    ])
+    const gClip3 = { ...gClip2, ...speedPatch }
+    const volPatch = applyClipGraphPoints(gClip3, 'volume', [
+      { id: 'v1', time: 0, value: 0, easing: 'hold' },
+      { id: 'v2', time: 2, value: -12, easing: 'linear' }
+    ])
+    const gClip4 = { ...gClip3, ...volPatch }
+
+    assert.equal(extractClipGraphPoints(gClip4, 'scale').length, 2)
+    assert.equal(extractClipGraphPoints(gClip4, 'speed').length, 3)
+    assert.equal(extractClipGraphPoints(gClip4, 'volume').length, 2)
+    assert.equal(gClip4.gainKeyframes.length, 2, 'Volume yazımı gainKeyframes ile senkron kalmalı')
+
+    // 2) Eğri değerlendirme (Linear / Bezier EaseInOut / Hold)
+    const linPts = [
+      { id: 'a', time: 0, value: 0, easing: 'linear' },
+      { id: 'b', time: 4, value: 100, easing: 'linear' }
+    ]
+    assert.ok(Math.abs(evaluateGraphCurveAt(linPts, 1, 0) - 25) < 1e-6)
+    const easePts = [
+      { id: 'a', time: 0, value: 0, easing: 'easeInOut' },
+      { id: 'b', time: 4, value: 100, easing: 'easeInOut' }
+    ]
+    // Bezier/cosine S-eğrisi: u=0.25 -> 0.5*(1 - cos(pi/4)) ≈ 14.64 (< 25), u=0.5 -> 50
+    const easeQ1 = evaluateGraphCurveAt(easePts, 1, 0)
+    assert.ok(easeQ1 > 10 && easeQ1 < 20, `EaseInOut Q1 yumuşak başlamalı: ${easeQ1}`)
+    assert.ok(Math.abs(evaluateGraphCurveAt(easePts, 2, 0) - 50) < 1e-6)
+    const holdPts = [
+      { id: 'a', time: 0, value: -6, easing: 'hold' },
+      { id: 'b', time: 4, value: 6, easing: 'linear' }
+    ]
+    assert.equal(evaluateGraphCurveAt(holdPts, 3.9, 0), -6)
+
+    // 3) SVG path üretimi & elmas (◆) kümeleme
+    const svgD = buildGraphSvgPath(extractClipGraphPoints(gClip4, 'speed'), 100, 6, 400, 100, 25, 400)
+    assert.ok(svgD.startsWith('M ') && svgD.includes(' L '), 'Geçerli SVG path üretilmeli')
+    const diamonds = collectAllClipDiamondMarkers(gClip4)
+    // t=0 (scale+speed+volume), t=2 (volume), t=3 (scale+speed), t=6 (speed) => 4 küme
+    assert.equal(diamonds.length, 4)
+    assert.ok(diamonds[0].channels.includes('scale') && diamonds[0].channels.includes('speed'))
+    console.log(`[PASS] 46/${TOTAL_SUITES} Görsel Keyframe & Hız Eğrisi (Graph Editor) Matematik, SVG & Elmas Kümeleme`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

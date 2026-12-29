@@ -26,9 +26,11 @@ import {
   type SnapTarget,
   type TimelineClip
 } from '../../../shared/timeline'
+import type { GraphChannelId } from '../../../shared/graphEditor'
 import type { MediaItem, PeaksResult } from '../../../shared/types'
 import { fmt } from '../lib/format'
 import FilmstripCanvas from './FilmstripCanvas'
+import KeyframeGraphEditor from './timeline/KeyframeGraphEditor'
 import ClipRubberbandOverlay from './ClipRubberbandOverlay'
 import { MEDIA_DRAG_TYPE } from './LeftPanel'
 import { EFFECT_DRAG_TYPE, TRANSITION_DRAG_TYPE } from './effects/EffectsLibraryPanel'
@@ -257,6 +259,13 @@ function Timeline({
     hitLimit: 'start' | 'end' | null
   } | null>(null)
   const [showGuide, setShowGuide] = useState(false)
+  const [showGraphEditor, setShowGraphEditor] = useState(false)
+  const [graphChannel, setGraphChannel] = useState<GraphChannelId>('speed')
+  const openGraphForClip = (clipId: string, ch?: GraphChannelId) => {
+    onSelectClip(clipId)
+    if (ch) setGraphChannel(ch)
+    setShowGraphEditor(true)
+  }
   const [selectedKeyframeId, setSelectedKeyframeId] = useState<string | null>(null)
   const [snapGuideTime, setSnapGuideTime] = useState<number | null>(null)
   const [draggingClipId, setDraggingClipId] = useState<string | null>(null)
@@ -1369,7 +1378,23 @@ function Timeline({
         setZoom={setZoom}
         showGuide={showGuide}
         setShowGuide={setShowGuide}
+        showGraphEditor={showGraphEditor}
+        onToggleGraphEditor={() => setShowGraphEditor((v) => !v)}
       />
+
+      {showGraphEditor && (
+        <KeyframeGraphEditor
+          clip={selectedClip ?? null}
+          time={time}
+          initialChannel={graphChannel}
+          onSeek={onSeek}
+          onUpdateClip={onUpdateClip}
+          onBeginTransaction={onBeginTransaction}
+          onCommitTransaction={onCommitTransaction}
+          onAbortTransaction={onAbortTransaction}
+          onClose={() => setShowGraphEditor(false)}
+        />
+      )}
 
       {/* Gövde: Sol Kanal Mikseri + Sağ Zaman Çizelgesi */}
       <div className="flex min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
@@ -2109,6 +2134,7 @@ function Timeline({
                                 onBeginTransaction={onBeginTransaction}
                                 onCommitTransaction={onCommitTransaction}
                                 onAbortTransaction={onAbortTransaction}
+                                onOpenGraphEditor={openGraphForClip}
                               />
                               {/* Klip Üzeri Efekt Rozetleri (Badges) */}
                               {(c.effects?.length ?? 0) > 0 && (() => {

@@ -58,6 +58,8 @@ export interface TimelineToolbarProps {
   setZoom: (z: number) => void
   showGuide: boolean
   setShowGuide: React.Dispatch<React.SetStateAction<boolean>>
+  showGraphEditor?: boolean
+  onToggleGraphEditor?: () => void
 }
 
 export function TimelineToolbar({
@@ -112,7 +114,9 @@ export function TimelineToolbar({
   zoom,
   setZoom,
   showGuide,
-  setShowGuide
+  setShowGuide,
+  showGraphEditor = false,
+  onToggleGraphEditor
 }: TimelineToolbarProps) {
   return (
     <div className="flex items-center gap-1.5 border-b border-[color:var(--border-subtle)] px-3 py-1.5">
@@ -498,6 +502,22 @@ export function TimelineToolbar({
         )
       )}
       <div className="ml-auto flex items-center gap-3">
+        {onToggleGraphEditor && (
+          <button
+            type="button"
+            data-testid="toggle-graph-editor-btn"
+            onClick={onToggleGraphEditor}
+            className={`chip flex items-center gap-1 ${
+              showGraphEditor
+                ? '!border-[var(--accent)]/60 !bg-[var(--accent)]/15 !text-[var(--accent)]'
+                : 'text-[#A1A1AA] hover:text-white'
+            }`}
+            title="Görsel Keyframe & Hız Eğrisi Düzenleyici (Graph Editor)"
+          >
+            <span>∿</span>
+            <span>Eğri</span>
+          </button>
+        )}
         <button
           type="button"
           data-testid="snap-btn"

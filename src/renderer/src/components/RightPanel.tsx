@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { type ColorGrade } from '../../../shared/color'
 import type { CreditConfig } from '../../../shared/credits'
 import type { Lut3D } from '../../../shared/lut'
+import { buildGraphSvgPath, extractClipGraphPoints } from '../../../shared/graphEditor'
 import { maskKeyframesToTransformKeyframes } from '../../../shared/motion-track'
 import {
   BLEND_MODES,
@@ -628,30 +629,83 @@ function RightPanel({
                   )
                 })}
               </div>
-              {activeClip?.speedRamp && activeClip.speedRamp.length > 0 && (
-                <div className="space-y-1 pt-1">
-                  {activeClip.speedRamp.map((pt, idx) => (
-                    <div key={pt.id} className="flex items-center gap-2 text-[9px] text-white/70">
-                      <span className="w-10 font-mono text-white/45">{pt.time.toFixed(1)}s</span>
-                      <input
-                        type="range"
-                        min={25}
-                        max={400}
-                        step={5}
-                        value={pt.speed}
-                        onChange={(e) => {
-                          const next = activeClip.speedRamp!.map((p, i) =>
-                            i === idx ? { ...p, speed: Number(e.target.value) } : p
-                          )
-                          patchClip({ speedRamp: next })
-                        }}
-                        className="h-1 flex-1 accent-[var(--accent)]"
+              {activeClip?.speedRamp && activeClip.speedRamp.length > 0 && (() => {
+                const srPts = extractClipGraphPoints(activeClip, 'speed')
+                const miniW = 240
+                const miniH = 54
+                const dur = Math.max(0.05, activeClip.duration)
+                const srPath = buildGraphSvgPath(
+                  srPts,
+                  activeClip.speed ?? 100,
+                  dur,
+                  miniW,
+                  miniH,
+                  25,
+                  400,
+                  6,
+                  6
+                )
+                const ref100Y = 6 + (1 - (100 - 25) / (400 - 25)) * (miniH - 12)
+                return (
+                  <div className="space-y-1.5 pt-1">
+                    <svg
+                      viewBox={`0 0 ${miniW} ${miniH}`}
+                      className="h-[54px] w-full rounded border border-white/10 bg-[#090b0f]"
+                    >
+                      <line
+                        x1={6}
+                        y1={ref100Y}
+                        x2={miniW - 6}
+                        y2={ref100Y}
+                        stroke="rgba(255,255,255,0.16)"
+                        strokeDasharray="2 3"
                       />
-                      <span className="w-9 text-right font-mono">{Math.round(pt.speed)}%</span>
-                    </div>
-                  ))}
-                </div>
-              )}
+                      <path
+                        d={srPath}
+                        fill="none"
+                        stroke="#FB7185"
+                        strokeWidth={1.8}
+                        strokeLinecap="round"
+                      />
+                      {srPts.map((pt) => {
+                        const cx = 6 + Math.max(0, Math.min(1, pt.time / dur)) * (miniW - 12)
+                        const cy =
+                          6 +
+                          (1 - Math.max(0, Math.min(1, (pt.value - 25) / (400 - 25)))) * (miniH - 12)
+                        return (
+                          <polygon
+                            key={pt.id}
+                            points={`${cx},${cy - 4} ${cx + 4},${cy} ${cx},${cy + 4} ${cx - 4},${cy}`}
+                            fill="#FB7185"
+                            stroke="#090B0F"
+                            strokeWidth={1}
+                          />
+                        )
+                      })}
+                    </svg>
+                    {activeClip.speedRamp.map((pt, idx) => (
+                      <div key={pt.id} className="flex items-center gap-2 text-[9px] text-white/70">
+                        <span className="w-10 font-mono text-white/45">{pt.time.toFixed(1)}s</span>
+                        <input
+                          type="range"
+                          min={25}
+                          max={400}
+                          step={5}
+                          value={pt.speed}
+                          onChange={(e) => {
+                            const next = activeClip.speedRamp!.map((p, i) =>
+                              i === idx ? { ...p, speed: Number(e.target.value) } : p
+                            )
+                            patchClip({ speedRamp: next })
+                          }}
+                          className="h-1 flex-1 accent-[var(--accent)]"
+                        />
+                        <span className="w-9 text-right font-mono">{Math.round(pt.speed)}%</span>
+                      </div>
+                    ))}
+                  </div>
+                )
+              })()}
             </div>
           </Accordion>
 

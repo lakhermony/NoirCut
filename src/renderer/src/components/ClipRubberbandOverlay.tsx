@@ -2,6 +2,13 @@ import type React from 'react'
 import { useEffect, useRef, useState } from 'react'
 import type { VolumeKeyframe, VolumeKeyframeEasing } from '../../../shared/audioAutomation'
 import {
+  buildGraphSvgPath,
+  collectAllClipDiamondMarkers,
+  extractClipGraphPoints,
+  getGraphChannelMeta,
+  type GraphChannelId
+} from '../../../shared/graphEditor'
+import {
   getClipFadeInSec,
   getClipFadeOutSec,
   getClipVolumeKeyframes,
@@ -19,6 +26,7 @@ interface Props {
   onBeginTransaction?: (label: string) => void
   onCommitTransaction?: () => void
   onAbortTransaction?: () => void
+  onOpenGraphEditor?: (clipId: string, channel?: GraphChannelId) => void
 }
 
 const GAIN_MIN = -60
@@ -112,7 +120,8 @@ export default function ClipRubberbandOverlay({
   onUpdateClip,
   onBeginTransaction,
   onCommitTransaction,
-  onAbortTransaction
+  onAbortTransaction,
+  onOpenGraphEditor
 }: Props): React.ReactElement | null {
   const svgRef = useRef<SVGSVGElement | null>(null)
   const [selectedPtId, setSelectedPtId] = useState<string | null>(null)
@@ -130,7 +139,12 @@ export default function ClipRubberbandOverlay({
       : [...(clip.keyframes ?? [])]
           .filter((k) => k.param === 'opacity')
           .sort((a, b) => a.time - b.time)
-          .map((p) => ({ id: p.id, time: p.time, value: p.value, easing: 'linear' as const }))
+          .map((p) => ({
+            id: p.id,
+            time: p.time,
+            value: p.value,
+            easing: (p.easing ?? clip.keyframeEasing ?? 'ease-in-out') === 'linear' ? 'linear' : 'easeInOut'
+          }))
 
   const defaultVal =
     mode === 'gain' ? clamp(clip.gainDb, GAIN_MIN, GAIN_MAX) : (clip.transform?.opacity ?? 100)
@@ -158,7 +172,8 @@ export default function ClipRubberbandOverlay({
         id: p.id,
         param: 'opacity',
         time: Number(clamp(p.time, 0, dur).toFixed(3)),
-        value: clamp(p.value, 0, 100)
+        value: clamp(p.value, 0, 100),
+        easing: p.easing === 'linear' ? 'linear' : 'ease-in-out'
       }))
       const otherKfs = (clip.keyframes ?? []).filter((k) => k.param !== 'opacity')
       const merged = [...otherKfs, ...opacityKfs]
@@ -345,6 +360,85 @@ export default function ClipRubberbandOverlay({
     window.addEventListener('blur', onAbort)
   }
 
+  // Video kliplerinde Speed Ramp eğrisi + Transform/Speed elmas (◆) noktaları
+  const speedPts = mode === 'opacity' ? extractClipGraphPoints(clip, 'speed') : []
+  const speedPathD =
+    mode === 'opacity' && speedPts.length > 0
+      ? buildGraphSvgPath(speedPts, clip.speed ?? 100, dur, width, height, 25, 400, 0, 5)
+      : ''
+  const diamondClusters =
+    mode === 'opacity'
+      ? collectAllClipDiamondMarkers(clip).filter((c) =>
+          c.channels.some((ch) => ch !== 'volume')
+        )
+      : []
+
+  const handleDiamondPointerDown = (
+    e: React.PointerEvent<SVGPolygonElement>,
+    clusterTime: number
+  ) => {
+    if (e.button !== 0) return
+    e.stopPropagation()
+    e.preventDefault()
+    const rect = svgRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const tol = 0.035
+    const initKfs = (clip.keyframes ?? []).map((k) => ({ ...k }))
+    const initRamp = (clip.speedRamp ?? []).map((p) => ({ ...p }))
+    const matchingKfIds = new Set(
+      initKfs.filter((k) => Math.abs(k.time - clusterTime) <= tol).map((k) => k.id)
+    )
+    const matchingRampIds = new Set(
+      initRamp.filter((p) => Math.abs(p.time - clusterTime) <= tol).map((p) => p.id)
+    )
+    if (matchingKfIds.size === 0 && matchingRampIds.size === 0) return
+
+    onBeginTransaction?.('Keyframe Zamanını Taşı')
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('blur', onAbort)
+      setDragHud(null)
+    }
+    const onMove = (ev: PointerEvent) => {
+      const relX = clamp(ev.clientX - rect.left, 0, width)
+      const nextT = Number(((relX / Math.max(1, width)) * dur).toFixed(3))
+      const patch: Partial<TimelineClip> = {}
+      if (matchingKfIds.size > 0) {
+        patch.keyframes = initKfs
+          .map((k) => (matchingKfIds.has(k.id) ? { ...k, time: nextT } : k))
+          .sort((a, b) => a.time - b.time)
+      }
+      if (matchingRampIds.size > 0) {
+        patch.speedRamp = initRamp
+          .map((p) => (matchingRampIds.has(p.id) ? { ...p, time: nextT } : p))
+          .sort((a, b) => a.time - b.time)
+      }
+      onUpdateClip(clip.id, patch)
+      setDragHud({ x: relX, y: Math.max(8, height - 18), text: `◆ ${nextT.toFixed(2)}s` })
+    }
+    const onAbort = () => {
+      onAbortTransaction?.()
+      cleanup()
+    }
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        onAbort()
+      }
+    }
+    const onUp = () => {
+      onCommitTransaction?.()
+      cleanup()
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('blur', onAbort)
+  }
+
   return (
     <div className="pointer-events-none absolute inset-0 z-10 overflow-visible">
       <svg
@@ -377,6 +471,19 @@ export default function ClipRubberbandOverlay({
           <polygon
             points={`${(width - fadeOutPx).toFixed(1)},0 ${width},0 ${width},${height}`}
             fill="rgba(56, 189, 248, 0.18)"
+          />
+        )}
+
+        {/* Speed Ramp (Hız Eğrisi) Bindirme Çizgisi */}
+        {speedPathD && (
+          <path
+            data-testid={`clip-speed-curve-${clip.id}`}
+            fill="none"
+            stroke="#FB7185"
+            strokeOpacity={0.92}
+            strokeWidth={1.7}
+            strokeDasharray="4 2"
+            d={speedPathD}
           />
         )}
 
@@ -436,6 +543,36 @@ export default function ClipRubberbandOverlay({
             </polygon>
           </>
         )}
+
+        {/* Sürüklenebilir Elmas Keyframe Noktaları (Transform + Speed Ramp) */}
+        {diamondClusters.map((cl, idx) => {
+          const cx = clamp((cl.time / dur) * width, 4, Math.max(4, width - 4))
+          const cy = Math.max(8, height - 7)
+          const primaryCh = cl.channels.find((ch) => ch !== 'volume') ?? 'scale'
+          const chMeta = getGraphChannelMeta(primaryCh)
+          const r = 4.6
+          return (
+            <polygon
+              key={`dm-${idx}-${cl.time.toFixed(3)}`}
+              data-testid={`clip-diamond-kf-${clip.id}-${idx}`}
+              points={`${cx},${cy - r} ${cx + r},${cy} ${cx},${cy + r} ${cx - r},${cy}`}
+              fill={chMeta.color}
+              stroke="#0D1014"
+              strokeWidth={1.2}
+              className="pointer-events-auto cursor-ew-resize transition-transform hover:scale-125"
+              onPointerDown={(e) => handleDiamondPointerDown(e, cl.time)}
+              onDoubleClick={(e) => {
+                e.stopPropagation()
+                e.preventDefault()
+                onOpenGraphEditor?.(clip.id, primaryCh)
+              }}
+            >
+              <title>
+                {`◆ ${cl.time.toFixed(2)}s (${cl.channels.map((c) => getGraphChannelMeta(c).shortLabel).join(', ')}) · Sürükle: taşı · Çift tık: Graph Editor`}
+              </title>
+            </polygon>
+          )
+        })}
 
         {/* Keyframe Noktaları */}
         {points.map((pt) => {
