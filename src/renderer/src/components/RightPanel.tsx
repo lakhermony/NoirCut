@@ -4,6 +4,7 @@ import type { CreditConfig } from '../../../shared/credits'
 import type { Lut3D } from '../../../shared/lut'
 import { maskKeyframesToTransformKeyframes } from '../../../shared/motion-track'
 import {
+  BLEND_MODES,
   MAX_DB,
   MIN_DB,
   NOIR_SOUNDSCAPE_PRESETS,
@@ -13,8 +14,10 @@ import {
   evaluateClipTransformAt,
   findKeyframeAt,
   getParamKeyframes,
+  normalizeBlendMode,
   round3,
   type AudioFxPreset,
+  type BlendMode,
   type ClipMaskKeyframe,
   type ClipTransform,
   type KeyframeEasing,
@@ -259,7 +262,9 @@ function RightPanel({
                 <button
                   type="button"
                   data-testid="transform-reset-btn"
-                  onClick={() => patchClip({ transform: defaultClipTransform(), keyframes: [] })}
+                  onClick={() =>
+                    patchClip({ transform: defaultClipTransform(), keyframes: [], blendMode: 'normal' })
+                  }
                   disabled={!activeClip}
                   className="chip !py-0.5 !text-[10px] disabled:opacity-30"
                 >
@@ -423,6 +428,52 @@ function RightPanel({
                 rightControl={renderKeyframeDiamond('opacity', 'Opacity')}
                 onChange={(opacity) => patchTransformParam('opacity', opacity)}
               />
+
+              {/* Karışım Modu (Blend Mode — V2/V3 WebGL2 & FFmpeg Kompozitör) */}
+              <div className="space-y-1.5 border-t border-white/5 pt-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-white/75">
+                    Karışım Modu (Blend Mode)
+                  </span>
+                  <span className="font-mono text-[9px] uppercase tracking-wider text-white/40">
+                    {activeClip?.lane === 'V1' ? 'V2/V3 katmanları' : 'WebGL2 + Export'}
+                  </span>
+                </div>
+                <select
+                  data-testid="edit-blend-mode-select"
+                  disabled={!activeClip}
+                  value={normalizeBlendMode(activeClip?.blendMode)}
+                  onChange={(e) => patchClip({ blendMode: e.target.value as BlendMode })}
+                  className="w-full rounded-lg border border-white/10 bg-[#101216] px-2.5 py-1.5 text-[11px] text-white/90 outline-none transition focus:border-[var(--accent)]/60 disabled:opacity-40"
+                >
+                  {BLEND_MODES.map((m) => (
+                    <option key={m.id} value={m.id} className="bg-[#12141a] text-white">
+                      {m.label} — {m.desc}
+                    </option>
+                  ))}
+                </select>
+                <div className="grid grid-cols-5 gap-1">
+                  {(['normal', 'screen', 'multiply', 'overlay', 'add'] as const).map((bm) => {
+                    const isCur = normalizeBlendMode(activeClip?.blendMode) === bm
+                    return (
+                      <button
+                        key={bm}
+                        type="button"
+                        data-testid={`blend-mode-pill-${bm}`}
+                        disabled={!activeClip}
+                        onClick={() => patchClip({ blendMode: bm })}
+                        className={`rounded-md border px-1 py-1 font-mono text-[9.5px] uppercase transition disabled:opacity-30 ${
+                          isCur
+                            ? 'border-[var(--accent)]/60 bg-[var(--accent)]/15 font-semibold text-[var(--accent)]'
+                            : 'border-white/10 bg-white/[0.03] text-white/60 hover:border-white/20 hover:text-white'
+                        }`}
+                      >
+                        {bm === 'normal' ? 'Norm' : bm === 'multiply' ? 'Mult' : bm === 'overlay' ? 'Ovl' : bm}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
             </div>
           </Accordion>
 

@@ -19,7 +19,7 @@ const ffmpegPath = require('ffmpeg-static')
 const ffprobePath = require('ffprobe-static').path
 const tscBin = join(ROOT, 'node_modules', '.bin', 'tsc')
 
-const TOTAL_SUITES = 43
+const TOTAL_SUITES = 45
 const TEMP_ROOT = join(tmpdir(), `noircut-test-${process.pid}-${Date.now()}`)
 const COMPILED_DIR = join(TEMP_ROOT, 'compiled')
 const MEDIA_DIR = join(TEMP_ROOT, 'media')
@@ -61,6 +61,7 @@ async function runAllTests() {
         join(ROOT, 'src/shared/timelineEditSolver.ts'),
         join(ROOT, 'src/shared/audioAutomation.ts'),
         join(ROOT, 'src/main/export/compileAudioFilterGraph.ts'),
+        join(ROOT, 'src/main/export/export-compositor.ts'),
         join(ROOT, 'src/shared/analog-film.ts'),
         join(ROOT, 'src/shared/color.ts'),
         join(ROOT, 'src/shared/lut.ts'),
@@ -3179,6 +3180,185 @@ async function runAllTests() {
     )
     assert.ok(centerLensDiff < 2, `Merkez keskin kalmalı: ${centerLensDiff}`)
     console.log(`[PASS] 43/${TOTAL_SUITES} Gerçek FFmpeg Optik Eşliği (Bleach Bypass, Anamorphic Streak, Lens Softness)`)
+
+    // -------------------------------------------------------------------------
+    // 44. Üst Video Kanalları (V2/V3) Blend Mode Şeması & Transform Değerlendirme
+    // -------------------------------------------------------------------------
+    const {
+      BLEND_MODES,
+      normalizeBlendMode,
+      blendModeToIndex,
+      blendModeToFfmpegMode,
+      blendModeToCss,
+      blendModeShortTag,
+      evaluateOverlayLayerTransform
+    } = require(join(COMPILED_DIR, 'shared/timeline.js'))
+    assert.equal(BLEND_MODES.length, 7)
+    assert.equal(normalizeBlendMode(undefined), 'normal')
+    assert.equal(normalizeBlendMode('invalid_mode'), 'normal')
+    assert.equal(normalizeBlendMode('screen'), 'screen')
+    assert.equal(blendModeToIndex('normal'), 0)
+    assert.equal(blendModeToIndex('screen'), 1)
+    assert.equal(blendModeToIndex('multiply'), 2)
+    assert.equal(blendModeToIndex('overlay'), 3)
+    assert.equal(blendModeToIndex('add'), 4)
+    assert.equal(blendModeToIndex('darken'), 5)
+    assert.equal(blendModeToIndex('lighten'), 6)
+    assert.equal(blendModeToFfmpegMode('normal'), null)
+    assert.equal(blendModeToFfmpegMode('screen'), 'screen')
+    assert.equal(blendModeToFfmpegMode('multiply'), 'multiply')
+    assert.equal(blendModeToFfmpegMode('overlay'), 'overlay')
+    assert.equal(blendModeToFfmpegMode('add'), 'addition')
+    assert.equal(blendModeToFfmpegMode('darken'), 'darken')
+    assert.equal(blendModeToFfmpegMode('lighten'), 'lighten')
+    assert.equal(blendModeToCss('add'), 'plus-lighter')
+    assert.equal(blendModeShortTag('normal'), '')
+    assert.equal(blendModeShortTag('screen'), 'SCR')
+    assert.equal(blendModeShortTag('multiply'), 'MUL')
+
+    const ovEvalClip = {
+      id: 'ov_t1',
+      mediaId: 'm2',
+      lane: 'V2',
+      name: 'Leak',
+      start: 1,
+      in: 0,
+      duration: 4,
+      gainDb: 0,
+      fadeIn: 0,
+      fadeOut: 0,
+      audioDetached: false,
+      blendMode: 'screen',
+      transform: { scale: 50, posX: 10, posY: -15, rotation: 30, opacity: 80 }
+    }
+    const ovEv = evaluateOverlayLayerTransform(ovEvalClip, 2.5)
+    assert.equal(ovEv.scale, 0.5)
+    assert.equal(ovEv.posX, 10)
+    assert.equal(ovEv.posY, -15)
+    assert.equal(ovEv.rotation, 30)
+    assert.ok(Math.abs(ovEv.opacity - 0.8) < 1e-6)
+    console.log(`[PASS] 44/${TOTAL_SUITES} V2/V3 Blend Mode Şeması, Normalizasyon ve Transform Değerlendirme`)
+
+    // -------------------------------------------------------------------------
+    // 45. Gerçek FFmpeg V2/V3 Blend Mode Kompozitör & Piksel Eşliği Doğrulaması
+    // -------------------------------------------------------------------------
+    const { buildUpperLaneCompositeFilter } = require(join(
+      COMPILED_DIR,
+      'main/export/export-compositor.js'
+    ))
+    // V1: düz RGB=(100, 120, 140), V2: düz RGB=(200, 80, 60) %50 ölçekli merkezde (dış köşeler şeffaf kalmalı!)
+    const bgR = 100
+    const bgG = 120
+    const bgB = 140
+    const fgR = 200
+    const fgG = 80
+    const fgB = 60
+    const blendCases = [
+      {
+        mode: 'screen',
+        opacity: 100,
+        // 1 - (1 - bg)*(1 - fg)
+        exp: (b, f) => Math.round((1 - (1 - b / 255) * (1 - f / 255)) * 255)
+      },
+      {
+        mode: 'multiply',
+        opacity: 100,
+        // bg * fg
+        exp: (b, f) => Math.round(((b / 255) * (f / 255)) * 255)
+      },
+      {
+        mode: 'add',
+        opacity: 100,
+        exp: (b, f) => Math.min(255, b + f)
+      },
+      {
+        mode: 'overlay',
+        opacity: 50,
+        // mix(bg, overlay(bg, fg), 0.5)
+        exp: (b, f) => {
+          const bn = b / 255
+          const fn = f / 255
+          const ov = bn < 0.5 ? 2 * bn * fn : 1 - 2 * (1 - bn) * (1 - fn)
+          return Math.round((bn * 0.5 + ov * 0.5) * 255)
+        }
+      }
+    ]
+    const cw = 96
+    const ch = 64
+    for (let bi = 0; bi < blendCases.length; bi++) {
+      const bc = blendCases[bi]
+      const clipSpec = {
+        id: `ov_ff_${bi}`,
+        mediaId: 'm_ov',
+        lane: 'V2',
+        name: `Overlay-${bc.mode}`,
+        start: 0,
+        in: 0,
+        duration: 0.5,
+        gainDb: 0,
+        fadeIn: 0,
+        fadeOut: 0,
+        audioDetached: false,
+        blendMode: bc.mode,
+        transform: { scale: 50, posX: 0, posY: 0, rotation: 0, opacity: bc.opacity }
+      }
+      const compRes = buildUpperLaneCompositeFilter({
+        currentVLabel: '[0:v]',
+        streamLabel: '[1:v]',
+        pendingChain: [],
+        clip: clipSpec,
+        ovIdx: bi,
+        width: cw,
+        height: ch,
+        fps: 24
+      })
+      const outRaw = join(MEDIA_DIR, `blend-${bc.mode}.rgb`)
+      execFileSync(ffmpegPath, [
+        '-y',
+        '-v',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        `color=c=0x64788C:s=${cw}x${ch}:r=24:d=0.5,format=rgba`,
+        '-f',
+        'lavfi',
+        '-i',
+        `color=c=0xC8503C:s=${cw}x${ch}:r=24:d=0.5,format=rgba`,
+        '-filter_complex',
+        compRes.filterParts.join(';'),
+        '-map',
+        compRes.nextVLabel,
+        '-frames:v',
+        '1',
+        '-f',
+        'rawvideo',
+        '-pix_fmt',
+        'rgb24',
+        outRaw
+      ])
+      const buf = readFileSync(outRaw)
+      // 1) Merkez piksel: V2 ile blend edilmiş olmalı (WebGL2 formülü ile ±4 tolerans)
+      const cIdx = (Math.floor(ch / 2) * cw + Math.floor(cw / 2)) * 3
+      const expR = bc.exp(bgR, fgR)
+      const expG = bc.exp(bgG, fgG)
+      const expB = bc.exp(bgB, fgB)
+      assert.ok(
+        Math.abs(buf[cIdx] - expR) <= 4 &&
+          Math.abs(buf[cIdx + 1] - expG) <= 4 &&
+          Math.abs(buf[cIdx + 2] - expB) <= 4,
+        `FFmpeg ${bc.mode} merkez piksel eşleşmedi: got=(${buf[cIdx]},${buf[cIdx + 1]},${buf[cIdx + 2]}), exp=(${expR},${expG},${expB})`
+      )
+      // 2) Sol-üst köşe (2, 2): %50 ölçekli V2 dışında -> V1 rengi (100,120,140) tamamen korunmalı!
+      const kIdx = (2 * cw + 2) * 3
+      assert.ok(
+        Math.abs(buf[kIdx] - bgR) <= 2 &&
+          Math.abs(buf[kIdx + 1] - bgG) <= 2 &&
+          Math.abs(buf[kIdx + 2] - bgB) <= 2,
+        `FFmpeg ${bc.mode} dış köşe sızıntısı! got=(${buf[kIdx]},${buf[kIdx + 1]},${buf[kIdx + 2]}), exp=(${bgR},${bgG},${bgB})`
+      )
+    }
+    console.log(`[PASS] 45/${TOTAL_SUITES} Gerçek FFmpeg V2/V3 Blend Mode Kompozitör & Piksel Eşliği (Screen/Multiply/Add/Overlay)`)
 
     console.log(`\nALL ${TOTAL_SUITES} NOIRCUT REGRESSION TEST SUITES PASSED.`)
   } finally {

@@ -11,14 +11,21 @@ import type { SolverPreviewFrames } from '../../../shared/timelineEditSolver'
 import type { CreditConfig } from '../../../shared/credits'
 import type { Lut3D } from '../../../shared/lut'
 import {
+  blendModeToCss,
   evaluateClipMaskAt,
+  evaluateOverlayLayerTransform,
+  normalizeBlendMode,
   type SubtitleSegment,
   type SubtitleStyleConfig,
   type TimelineClip
 } from '../../../shared/timeline'
 import type { MediaItem } from '../../../shared/types'
 import { fmt } from '../lib/format'
-import { WebGLColorEngine, type PlaybackQuality } from '../lib/webgl-grade'
+import {
+  WebGLColorEngine,
+  type PlaybackQuality,
+  type WebGLOverlayLayerInput
+} from '../lib/webgl-grade'
 import { getPlayableUrl, type OverlayVisualLayer, type VideoSlot } from '../hooks/usePlayer'
 import type { ProxyPlaybackMode, ProxyResolutionScale } from '../types'
 import CreditOverlay from './CreditOverlay'
@@ -286,6 +293,7 @@ export default function Monitor({
   const afterWrapRef = useRef<HTMLDivElement | null>(null)
   const maskOverlayRef = useRef<HTMLDivElement | null>(null)
   const overlayWrapRefs = useRef<Map<string, HTMLDivElement>>(new Map())
+  const overlayMediaElsRef = useRef<Map<string, HTMLVideoElement | HTMLImageElement>>(new Map())
   const isImageMedia = media?.mediaKind === 'image'
   const isAudioMedia = media?.mediaKind === 'audio'
   const isVisualMedia = Boolean(media && !isAudioMedia)
@@ -310,8 +318,9 @@ export default function Monitor({
       activeClip?.transitionType
     ]
   )
-  // EDIT sekmesinde aktif bir renk/LUT ayarı yokken doğrudan donanım hızlandırmalı HTML5 video katmanını kullan (sıfır WebGL2 doku kopyası)
-  const useWebGLPipeline = isVisualMedia && (forceWebGL || hasActiveGradeOrFx)
+  // EDIT sekmesinde aktif renk/LUT/efekt veya V2/V3 üst kanal katmanı yokken doğrudan donanım hızlandırmalı HTML5 video katmanını kullan
+  const useWebGLPipeline =
+    isVisualMedia && (forceWebGL || hasActiveGradeOrFx || overlayLayers.length > 0)
   const liveTimeRef = useRef(time)
   useEffect(() => {
     liveTimeRef.current = time
@@ -637,6 +646,23 @@ export default function Monitor({
           }
         }
       }
+      const webglOverlays: WebGLOverlayLayerInput[] = []
+      for (const layer of latestRef.current.overlayLayers) {
+        const el = overlayMediaElsRef.current.get(layer.clip.id)
+        if (!el) continue
+        const ev = evaluateOverlayLayerTransform(layer.clip, curT)
+        webglOverlays.push({
+          id: layer.clip.id,
+          source: el,
+          blendMode: normalizeBlendMode(layer.clip.blendMode),
+          opacity: ev.opacity,
+          scale: ev.scale,
+          posX: ev.posX,
+          posY: ev.posY,
+          rotationDeg: ev.rotation,
+          chromaKey: layer.clip.grade?.noirFilm?.chromaKey ?? null
+        })
+      }
       try {
         const ok = engine.render(
           srcEl,
@@ -652,7 +678,8 @@ export default function Monitor({
           resolvedEffects,
           clipLocalTime,
           displaySizeRef.current.w,
-          displaySizeRef.current.h
+          displaySizeRef.current.h,
+          webglOverlays
         )
         if (ok) {
           setWebglDrawn(true)
@@ -742,6 +769,7 @@ export default function Monitor({
     activeClip?.effects,
     effectClips,
     lanes,
+    overlayLayers,
     renderFrame
   ])
 
@@ -1436,12 +1464,13 @@ export default function Monitor({
             )}
           </div>
 
-          {/* Üst Video Kanalları (V2, V3...) Eşzamanlı Bindirme / PiP Katmanları */}
+          {/* Üst Video Kanalları (V2, V3...) — WebGL2 Kompozitör beslemesi (+ WebGL yoksa HTML yedek görünüm) */}
           {overlayLayers.map((layer) => {
             const ovUrl = getPlayableUrl(layer.media)
             if (!ovUrl) return null
             const ovStyle = computeClipTransformStyle(layer.clip, time)
             const isOvImage = layer.media.mediaKind === 'image'
+            const compositedInWebGL = useWebGLPipeline && webglReady && webglDrawn
             return (
               <div
                 key={layer.clip.id}
@@ -1450,22 +1479,45 @@ export default function Monitor({
                   else overlayWrapRefs.current.delete(layer.clip.id)
                 }}
                 data-testid={`overlay-layer-${layer.clip.lane}`}
+                data-blend-mode={normalizeBlendMode(layer.clip.blendMode)}
+                data-webgl-composited={compositedInWebGL ? '1' : '0'}
                 className="pointer-events-none absolute inset-0 z-10"
-                style={ovStyle}
+                style={
+                  compositedInWebGL
+                    ? { opacity: 0, visibility: 'hidden' }
+                    : {
+                        ...ovStyle,
+                        mixBlendMode: blendModeToCss(
+                          layer.clip.blendMode
+                        ) as React.CSSProperties['mixBlendMode']
+                      }
+                }
               >
                 {isOvImage ? (
                   <img
+                    ref={(el) => {
+                      if (el) overlayMediaElsRef.current.set(layer.clip.id, el)
+                      else overlayMediaElsRef.current.delete(layer.clip.id)
+                    }}
                     src={ovUrl}
+                    crossOrigin="anonymous"
                     alt={layer.clip.name}
+                    onLoad={() => renderFrameRef.current(false)}
                     className="h-full w-full object-contain"
                   />
                 ) : (
                   <video
-                    ref={(el) => registerOverlayVideoEl?.(layer.clip.id, el)}
+                    ref={(el) => {
+                      if (el) overlayMediaElsRef.current.set(layer.clip.id, el)
+                      else overlayMediaElsRef.current.delete(layer.clip.id)
+                      registerOverlayVideoEl?.(layer.clip.id, el)
+                    }}
                     src={ovUrl}
                     crossOrigin="anonymous"
                     playsInline
                     preload="auto"
+                    onLoadedData={() => renderFrameRef.current(false)}
+                    onSeeked={() => renderFrameRef.current(false)}
                     className="h-full w-full object-contain"
                   />
                 )}

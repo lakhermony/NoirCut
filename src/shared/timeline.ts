@@ -153,6 +153,196 @@ export function nextAudioLaneId(lanes: LaneMap): LaneId {
 export const MIN_DB = -60
 export const MAX_DB = 12
 
+/** Üst video kanalları (V2/V3...) için WebGL2 + FFmpeg eşleşmeli karışım modları */
+export type BlendMode =
+  | 'normal'
+  | 'screen'
+  | 'multiply'
+  | 'overlay'
+  | 'add'
+  | 'darken'
+  | 'lighten'
+
+export const BLEND_MODES: ReadonlyArray<{
+  id: BlendMode
+  label: string
+  short: string
+  desc: string
+}> = [
+  { id: 'normal', label: 'Normal', short: '', desc: 'Standart alfa bindirme' },
+  {
+    id: 'screen',
+    label: 'Screen',
+    short: 'SCR',
+    desc: 'Siyahları şeffaf yapar (Light Leak / Film Burn)'
+  },
+  {
+    id: 'multiply',
+    label: 'Multiply',
+    short: 'MUL',
+    desc: 'Beyazları şeffaf yapar, gölgeleri koyulaştırır'
+  },
+  {
+    id: 'overlay',
+    label: 'Overlay',
+    short: 'OVL',
+    desc: 'Kontrastlı sinematik doku bindirme'
+  },
+  {
+    id: 'add',
+    label: 'Add (Linear Dodge)',
+    short: 'ADD',
+    desc: 'Parlak ışık ve parıltı ekleme'
+  },
+  { id: 'darken', label: 'Darken', short: 'DRK', desc: 'Yalnızca daha koyu pikselleri korur' },
+  { id: 'lighten', label: 'Lighten', short: 'LGT', desc: 'Yalnızca daha parlak pikselleri korur' }
+]
+
+const VALID_BLEND_MODES = new Set<BlendMode>([
+  'normal',
+  'screen',
+  'multiply',
+  'overlay',
+  'add',
+  'darken',
+  'lighten'
+])
+
+export function normalizeBlendMode(mode?: string | null): BlendMode {
+  if (mode && VALID_BLEND_MODES.has(mode as BlendMode)) {
+    return mode as BlendMode
+  }
+  return 'normal'
+}
+
+export function blendModeToIndex(mode?: BlendMode | null): number {
+  switch (normalizeBlendMode(mode)) {
+    case 'screen':
+      return 1
+    case 'multiply':
+      return 2
+    case 'overlay':
+      return 3
+    case 'add':
+      return 4
+    case 'darken':
+      return 5
+    case 'lighten':
+      return 6
+    default:
+      return 0
+  }
+}
+
+export function blendModeToFfmpegMode(mode?: BlendMode | null): string | null {
+  switch (normalizeBlendMode(mode)) {
+    case 'screen':
+      return 'screen'
+    case 'multiply':
+      return 'multiply'
+    case 'overlay':
+      return 'overlay'
+    case 'add':
+      return 'addition'
+    case 'darken':
+      return 'darken'
+    case 'lighten':
+      return 'lighten'
+    default:
+      return null
+  }
+}
+
+export function blendModeToCss(mode?: BlendMode | null): string {
+  switch (normalizeBlendMode(mode)) {
+    case 'screen':
+      return 'screen'
+    case 'multiply':
+      return 'multiply'
+    case 'overlay':
+      return 'overlay'
+    case 'add':
+      return 'plus-lighter'
+    case 'darken':
+      return 'darken'
+    case 'lighten':
+      return 'lighten'
+    default:
+      return 'normal'
+  }
+}
+
+export function blendModeShortTag(mode?: BlendMode | null): string {
+  const m = normalizeBlendMode(mode)
+  const found = BLEND_MODES.find((b) => b.id === m)
+  return found?.short ?? ''
+}
+
+export interface EvaluatedOverlayTransform {
+  scale: number
+  posX: number
+  posY: number
+  rotation: number
+  opacity: number
+}
+
+/**
+ * Üst video kanalı (V2/V3...) için o anki timeline zamanındaki
+ * Transform + Keyframe + Transition opaklık/konum değerlerini saf olarak hesaplar.
+ * Hem WebGL2 kompozitör hem HTML yedek görünüm aynı değerleri kullanır.
+ */
+export function evaluateOverlayLayerTransform(
+  clip: TimelineClip,
+  time: number
+): EvaluatedOverlayTransform {
+  const tf = evaluateClipTransformAt(clip, time)
+  let scale = Math.max(0.1, Math.min(4, (tf.scale ?? 100) / 100))
+  let posX = tf.posX ?? 0
+  const posY = tf.posY ?? 0
+  const rotation = tf.rotation ?? 0
+  let opacity = Math.max(0, Math.min(1, (tf.opacity ?? 100) / 100))
+
+  if (
+    clip.transitionType &&
+    clip.transitionType !== 'none' &&
+    (clip.transitionDuration ?? 0) > 0.05
+  ) {
+    const trDur = Math.min(clip.duration * 0.5, clip.transitionDuration ?? 0.8)
+    const local = Math.max(0, Math.min(clip.duration, time - clip.start))
+    let f = 1
+    let isEntering = false
+    if (local < trDur) {
+      f = local / trDur
+      isEntering = true
+    } else if (clip.duration - local < trDur) {
+      f = (clip.duration - local) / trDur
+    }
+    f = Math.max(0, Math.min(1, f))
+    if (f < 1) {
+      switch (clip.transitionType) {
+        case 'slide-left':
+          posX += isEntering ? (1 - f) * 100 : -(1 - f) * 100
+          break
+        case 'zoom-in':
+          scale *= 1 + (1 - f) * 0.45
+          opacity *= f
+          break
+        case 'dip-to-black':
+          opacity *= Math.pow(f, 1.35)
+          break
+        case 'film-burn':
+          opacity *= Math.min(1, f * 1.25)
+          break
+        default:
+          opacity *= f
+          break
+      }
+    }
+  }
+
+  return { scale, posX, posY, rotation, opacity }
+}
+
 export interface ClipTransform {
   /** Yakınlaştırma %10 - %400 (varsayılan 100) */
   scale: number
@@ -510,6 +700,8 @@ export interface TimelineClip {
   credit?: CreditConfig
   /** EDIT Workspace: Kadraj & Hareket (Scale, Position X/Y, Rotation, Opacity) */
   transform?: ClipTransform
+  /** Üst Video Kanalları (V2/V3...): WebGL2 + FFmpeg karışım modu (varsayılan 'normal') */
+  blendMode?: BlendMode
   /** EDIT Workspace: Keyframe (Anahtar Kare) animasyon noktaları */
   keyframes?: TransformKeyframe[]
   /** EDIT Workspace: Keyframe geçiş eğrisi ('ease-in-out' | 'linear') */

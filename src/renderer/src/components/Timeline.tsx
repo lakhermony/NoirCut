@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   CASE_MARKER_COLOR_META,
   SNAP_THRESHOLD_PX,
+  blendModeShortTag,
   clipEndExact,
   computeSyncDelta,
   findLaneGapAt,
@@ -2061,6 +2062,19 @@ function Timeline({
                                     NEST({c.nestedClips.length})
                                   </span>
                                 )}
+                                {(() => {
+                                  const bmTag = blendModeShortTag(c.blendMode)
+                                  if (!bmTag) return null
+                                  return (
+                                    <span
+                                      data-testid={`clip-blend-badge-${c.id}`}
+                                      title={`Karışım Modu: ${c.blendMode}`}
+                                      className="shrink-0 rounded bg-sky-400/20 px-1 py-px font-mono text-[7.5px] font-bold text-sky-300"
+                                    >
+                                      {bmTag}
+                                    </span>
+                                  )
+                                })()}
                               </div>
                               {clipW >= 72 && (
                                 <span className="shrink-0 font-mono text-[8.5px] leading-none text-[color:var(--text-muted)] transition-colors group-hover:text-[var(--accent)]">

@@ -16,7 +16,8 @@ import {
 } from '../../../shared/color'
 import type { Lut3D } from '../../../shared/lut'
 import type { EffectType, ResolvedEffectStep } from '../../../shared/effects'
-import { hexToRgb01, resolveNoirOpticsPlan } from '../../../shared/noirfilm'
+import { hexToRgb01, resolveNoirOpticsPlan, type ChromaKeyConfig } from '../../../shared/noirfilm'
+import { blendModeToIndex, type BlendMode } from '../../../shared/timeline'
 import {
   HALATION_GAIN,
   HALATION_TINT,
@@ -1184,6 +1185,143 @@ function compileShader(gl: WebGL2RenderingContext, type: number, src: string): W
   return s
 }
 
+const COMP_FRAG_SRC = `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+out vec4 outColor;
+
+uniform sampler2D u_baseTex;
+uniform sampler2D u_ovTex;
+uniform vec2 u_baseRes;
+uniform vec2 u_ovRes;
+uniform vec2 u_pos;
+uniform float u_scale;
+uniform float u_rotRad;
+uniform float u_opacity;
+uniform int u_blendMode;
+uniform vec4 u_ckParams; // (enabled, tolerance, edgeSoftness, spillSuppression)
+uniform vec3 u_ckColor;
+uniform float u_finalDither;
+
+vec2 rgbToCbCr(vec3 c) {
+  float cb = -0.168736 * c.r - 0.331264 * c.g + 0.500000 * c.b;
+  float cr =  0.500000 * c.r - 0.418688 * c.g - 0.081312 * c.b;
+  return vec2(cb, cr);
+}
+
+vec3 applyBlend(vec3 bg, vec3 fg, int mode) {
+  if (mode == 1) {
+    // Screen
+    return 1.0 - (1.0 - bg) * (1.0 - fg);
+  }
+  if (mode == 2) {
+    // Multiply
+    return bg * fg;
+  }
+  if (mode == 3) {
+    // Overlay
+    vec3 lo = 2.0 * bg * fg;
+    vec3 hi = 1.0 - 2.0 * (1.0 - bg) * (1.0 - fg);
+    return mix(lo, hi, step(0.5, bg));
+  }
+  if (mode == 4) {
+    // Add (Linear Dodge)
+    return min(vec3(1.0), bg + fg);
+  }
+  if (mode == 5) {
+    // Darken
+    return min(bg, fg);
+  }
+  if (mode == 6) {
+    // Lighten
+    return max(bg, fg);
+  }
+  return fg;
+}
+
+float compTriDither(vec2 p) {
+  vec3 h = fract(vec3(p.xyx) * 0.1031);
+  h += dot(h, h.yzx + 33.33);
+  float r1 = fract((h.x + h.y) * h.z);
+  float r2 = fract((h.y + h.z) * h.x);
+  return (r1 + r2 - 1.0) / 255.0;
+}
+
+void main() {
+  vec3 bg = clamp(texture(u_baseTex, v_uv).rgb, 0.0, 1.0);
+
+  // Ekran koordinatı (sol-üst 0,0 -> sağ-alt 1,1; CSS/FFmpeg ile birebir eşleşir)
+  vec2 p = vec2(v_uv.x, 1.0 - v_uv.y);
+  vec2 rel = p - vec2(0.5) - u_pos;
+  vec2 px = rel * u_baseRes;
+
+  float c = cos(u_rotRad);
+  float s = sin(u_rotRad);
+  vec2 unrot = vec2(px.x * c + px.y * s, -px.x * s + px.y * c);
+  vec2 unscaled = unrot / max(0.01, u_scale);
+
+  float baseAspect = u_baseRes.x / max(1.0, u_baseRes.y);
+  float ovAspect = u_ovRes.x / max(1.0, u_ovRes.y);
+  vec2 fitSize = (ovAspect > baseAspect)
+    ? vec2(u_baseRes.x, u_baseRes.x / max(0.001, ovAspect))
+    : vec2(u_baseRes.y * ovAspect, u_baseRes.y);
+  vec2 ovUv = unscaled / max(vec2(1.0), fitSize) + vec2(0.5);
+
+  vec3 res = bg;
+  if (ovUv.x >= 0.0 && ovUv.x <= 1.0 && ovUv.y >= 0.0 && ovUv.y <= 1.0) {
+    vec4 ovSample = texture(u_ovTex, ovUv);
+    vec3 fg = clamp(ovSample.rgb, 0.0, 1.0);
+    float alpha = clamp(ovSample.a, 0.0, 1.0);
+
+    // Üst katman Chroma Key (Green / Blue Screen) desteği
+    if (u_ckParams.x > 0.5) {
+      vec2 cbcr = rgbToCbCr(fg);
+      vec2 keyCbCr = rgbToCbCr(u_ckColor);
+      float dist = distance(cbcr, keyCbCr);
+      float tol = max(0.01, u_ckParams.y * 0.45);
+      float soft = max(0.005, u_ckParams.z * 0.35);
+      float matte = smoothstep(tol, tol + soft, dist);
+      float spill = clamp(u_ckParams.w, 0.0, 1.0);
+      if (spill > 0.001) {
+        if (u_ckColor.g >= u_ckColor.b && u_ckColor.g >= u_ckColor.r) {
+          float avgRB = 0.5 * (fg.r + fg.b);
+          float excess = max(0.0, fg.g - avgRB);
+          fg.g -= excess * spill * (1.0 - matte * 0.65);
+        } else if (u_ckColor.b >= u_ckColor.g && u_ckColor.b >= u_ckColor.r) {
+          float avgRG = 0.5 * (fg.r + fg.g);
+          float excess = max(0.0, fg.b - avgRG);
+          fg.b -= excess * spill * (1.0 - matte * 0.65);
+        }
+      }
+      alpha *= matte;
+    }
+
+    alpha *= clamp(u_opacity, 0.0, 1.0);
+    if (alpha > 0.0005) {
+      vec3 blended = applyBlend(bg, fg, u_blendMode);
+      res = mix(bg, blended, alpha);
+    }
+  }
+
+  if (u_finalDither > 0.5) {
+    res = clamp(res + vec3(compTriDither(gl_FragCoord.xy)), 0.0, 1.0);
+  }
+  outColor = vec4(res, 1.0);
+}`
+
+export interface WebGLOverlayLayerInput {
+  id: string
+  source: HTMLVideoElement | HTMLImageElement
+  blendMode: BlendMode
+  opacity: number
+  scale: number
+  posX: number
+  posY: number
+  rotationDeg: number
+  chromaKey?: ChromaKeyConfig | null
+}
+
 export type PlaybackQuality = 1 | 0.5 | 0.25
 
 export class WebGLColorEngine {
@@ -1192,7 +1330,9 @@ export class WebGLColorEngine {
   private fxProg: WebGLProgram
   private blurProg: WebGLProgram
   private postProg: WebGLProgram
+  private compProg!: WebGLProgram
   private videoTex: WebGLTexture
+  private overlayTex: WebGLTexture
   private lutTex: WebGLTexture
   private curveTex: WebGLTexture
   private fboFxA: WebGLFramebuffer | null = null
@@ -1207,8 +1347,13 @@ export class WebGLColorEngine {
   private texBlurV: WebGLTexture | null = null
   private fboOptics: WebGLFramebuffer | null = null
   private texOptics: WebGLTexture | null = null
+  private fboCompA: WebGLFramebuffer | null = null
+  private texCompA: WebGLTexture | null = null
+  private fboCompB: WebGLFramebuffer | null = null
+  private texCompB: WebGLTexture | null = null
   private opticsProg!: WebGLProgram
   private opticsLoc: Record<string, WebGLUniformLocation | null> = {}
+  private compLoc: Record<string, WebGLUniformLocation | null> = {}
   private fboW = 0
   private fboH = 0
   private stillTex: WebGLTexture | null = null
@@ -1274,6 +1419,13 @@ export class WebGLColorEngine {
 
     this.videoTex = gl.createTexture()!
     gl.bindTexture(gl.TEXTURE_2D, this.videoTex)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+
+    this.overlayTex = gl.createTexture()!
+    gl.bindTexture(gl.TEXTURE_2D, this.overlayTex)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
@@ -1401,6 +1553,24 @@ export class WebGLColorEngine {
     }
 
     this.postProg = linkPass(POST_FRAG_SRC)
+    this.compProg = linkPass(COMP_FRAG_SRC)
+    this.compLoc = {}
+    for (const n of [
+      'u_baseTex',
+      'u_ovTex',
+      'u_baseRes',
+      'u_ovRes',
+      'u_pos',
+      'u_scale',
+      'u_rotRad',
+      'u_opacity',
+      'u_blendMode',
+      'u_ckParams',
+      'u_ckColor',
+      'u_finalDither'
+    ]) {
+      this.compLoc[n] = gl.getUniformLocation(this.compProg, n)
+    }
     this.opticsProg = linkPass(OPTICS_FRAG_SRC)
     this.opticsLoc = {}
     for (const n of [
@@ -1491,6 +1661,14 @@ export class WebGLColorEngine {
     if (this.texBlurV) gl.deleteTexture(this.texBlurV)
     if (this.fboOptics) gl.deleteFramebuffer(this.fboOptics)
     if (this.texOptics) gl.deleteTexture(this.texOptics)
+    if (this.fboCompA) gl.deleteFramebuffer(this.fboCompA)
+    if (this.texCompA) gl.deleteTexture(this.texCompA)
+    if (this.fboCompB) gl.deleteFramebuffer(this.fboCompB)
+    if (this.texCompB) gl.deleteTexture(this.texCompB)
+    this.fboCompA = null
+    this.texCompA = null
+    this.fboCompB = null
+    this.texCompB = null
     this.fboOptics = null
     this.texOptics = null
     this.fboFxA = null
@@ -1516,6 +1694,12 @@ export class WebGLColorEngine {
     const bh = this.createFboPair(w, h)
     const bv = this.createFboPair(w, h)
     const op = this.createFboPair(w, h)
+    const ca = this.createFboPair(w, h)
+    const cb = this.createFboPair(w, h)
+    this.fboCompA = ca.fbo
+    this.texCompA = ca.tex
+    this.fboCompB = cb.fbo
+    this.texCompB = cb.tex
     this.fboOptics = op.fbo
     this.texOptics = op.tex
     this.fboFxA = fa.fbo
@@ -1680,7 +1864,8 @@ export class WebGLColorEngine {
     effects: ResolvedEffectStep[] = [],
     clipLocalTime = 0,
     displayWidthPx?: number,
-    displayHeightPx?: number
+    displayHeightPx?: number,
+    overlays: WebGLOverlayLayerInput[] = []
   ): boolean {
     const isVideo = 'videoWidth' in source
     const srcW = isVideo ? source.videoWidth : source.naturalWidth
@@ -2091,11 +2276,32 @@ export class WebGLColorEngine {
     gl.uniform2f(this.loc['u_bleach'], bleachOn ? optics.bleach : 0, optics.bleachContrast)
     gl.uniform1f(this.loc['u_optHandoff'], opticsPassOn ? 1 : 0)
 
+    // Hazır üst video/görsel katmanlarını (V2, V3...) süz
+    const readyOverlays: Array<WebGLOverlayLayerInput & { srcW: number; srcH: number }> = []
+    for (const ov of overlays) {
+      if (ov.opacity <= 0.001) continue
+      const ovSrc = ov.source
+      const isOvVid = 'videoWidth' in ovSrc
+      const ow = isOvVid ? ovSrc.videoWidth : ovSrc.naturalWidth
+      const oh = isOvVid ? ovSrc.videoHeight : ovSrc.naturalHeight
+      const ovReady = isOvVid ? ovSrc.readyState >= 2 : ovSrc.complete
+      if (ovReady && ow > 0 && oh > 0) {
+        readyOverlays.push({ ...ov, srcW: ow, srcH: oh })
+      }
+    }
+    const hasOverlays = readyOverlays.length > 0 && !falseColor
+    if (hasOverlays) {
+      this.ensurePostFbos(canvas.width, canvas.height)
+    }
+
     if (!usePostPass && !opticsPassOn) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-      gl.uniform1f(this.loc['u_finalDither'], 1)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, hasOverlays ? this.fboCompA : null)
+      gl.uniform1f(this.loc['u_finalDither'], hasOverlays ? 0 : 1)
       gl.uniform1f(this.loc['u_compareMode'], cmpVal)
       gl.drawArrays(gl.TRIANGLES, 0, 6)
+      if (hasOverlays) {
+        this.compositeOverlays(readyOverlays, canvas.width, canvas.height)
+      }
       return true
     }
 
@@ -2133,7 +2339,10 @@ export class WebGLColorEngine {
       }
 
       gl.useProgram(this.opticsProg)
-      gl.bindFramebuffer(gl.FRAMEBUFFER, usePostPass ? this.fboOptics : null)
+      gl.bindFramebuffer(
+        gl.FRAMEBUFFER,
+        usePostPass ? this.fboOptics : hasOverlays ? this.fboCompA : null
+      )
       gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, this.texGrade)
       gl.uniform1i(this.opticsLoc['u_src'], 0)
@@ -2170,7 +2379,12 @@ export class WebGLColorEngine {
       )
       gl.drawArrays(gl.TRIANGLES, 0, 6)
       gl.activeTexture(gl.TEXTURE0)
-      if (!usePostPass) return true
+      if (!usePostPass) {
+        if (hasOverlays) {
+          this.compositeOverlays(readyOverlays, canvas.width, canvas.height)
+        }
+        return true
+      }
       gradeSrc = this.texOptics
     }
 
@@ -2197,8 +2411,8 @@ export class WebGLColorEngine {
       gl.drawArrays(gl.TRIANGLES, 0, 6)
     }
 
-    // Pass 3: Halation screen + Luminance-Aware Film Grain + Still Wipe -> Ekran
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    // Pass 3: Halation screen + Luminance-Aware Film Grain + Still Wipe -> Ekran (veya V2/V3 kompozitör tabanı)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, hasOverlays ? this.fboCompA : null)
     gl.useProgram(this.postProg)
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, gradeSrc)
@@ -2232,7 +2446,69 @@ export class WebGLColorEngine {
     gl.uniform1f(this.postLoc['u_compareMode'], cmpVal)
     gl.uniform1f(this.postLoc['u_wipe'], wipePercent / 100)
     gl.drawArrays(gl.TRIANGLES, 0, 6)
+    if (hasOverlays) {
+      this.compositeOverlays(readyOverlays, canvas.width, canvas.height)
+    }
     return true
+  }
+
+  /**
+   * Üst video/görsel kanallarını (V2, V3...) V1 çıktısı (texCompA) üzerine
+   * Blend Mode (Normal/Screen/Multiply/Overlay/Add/Darken/Lighten),
+   * Transform (Scale/Pos/Rotation/Opacity) ve Chroma Key ile GPU üzerinde birleştirir.
+   */
+  private compositeOverlays(
+    overlays: Array<WebGLOverlayLayerInput & { srcW: number; srcH: number }>,
+    baseW: number,
+    baseH: number
+  ): void {
+    const gl = this.gl
+    gl.useProgram(this.compProg)
+    gl.uniform2f(this.compLoc['u_baseRes'], baseW, baseH)
+    gl.uniform1i(this.compLoc['u_baseTex'], 0)
+    gl.uniform1i(this.compLoc['u_ovTex'], 1)
+
+    let currentBaseTex = this.texCompA!
+    for (let i = 0; i < overlays.length; i++) {
+      const ov = overlays[i]
+      const isLast = i === overlays.length - 1
+      const targetFbo = isLast ? null : currentBaseTex === this.texCompA ? this.fboCompB : this.fboCompA
+      const nextBaseTex = currentBaseTex === this.texCompA ? this.texCompB! : this.texCompA!
+
+      // Üst katman dokusunu yükle
+      gl.activeTexture(gl.TEXTURE1)
+      gl.bindTexture(gl.TEXTURE_2D, this.overlayTex)
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ov.source)
+
+      // Taban dokusunu bağla
+      gl.activeTexture(gl.TEXTURE0)
+      gl.bindTexture(gl.TEXTURE_2D, currentBaseTex)
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo)
+      gl.uniform2f(this.compLoc['u_ovRes'], ov.srcW, ov.srcH)
+      gl.uniform2f(this.compLoc['u_pos'], ov.posX / 100, ov.posY / 100)
+      gl.uniform1f(this.compLoc['u_scale'], Math.max(0.05, ov.scale))
+      gl.uniform1f(this.compLoc['u_rotRad'], (ov.rotationDeg * Math.PI) / 180)
+      gl.uniform1f(this.compLoc['u_opacity'], Math.max(0, Math.min(1, ov.opacity)))
+      gl.uniform1i(this.compLoc['u_blendMode'], blendModeToIndex(ov.blendMode))
+
+      const ck = ov.chromaKey
+      const ckCol = hexToRgb01(ck?.keyColor ?? '#00B140')
+      gl.uniform4f(
+        this.compLoc['u_ckParams'],
+        ck?.enabled ? 1 : 0,
+        (ck?.tolerance ?? 32) / 100,
+        (ck?.edgeSoftness ?? 18) / 100,
+        (ck?.spillSuppression ?? 45) / 100
+      )
+      gl.uniform3f(this.compLoc['u_ckColor'], ckCol[0], ckCol[1], ckCol[2])
+      gl.uniform1f(this.compLoc['u_finalDither'], isLast ? 1 : 0)
+
+      gl.drawArrays(gl.TRIANGLES, 0, 6)
+      currentBaseTex = nextBaseTex
+    }
+    gl.activeTexture(gl.TEXTURE0)
   }
 
   dispose(): void {
@@ -2240,6 +2516,7 @@ export class WebGLColorEngine {
     this.disposePostFbos()
     this.clearStill()
     gl.deleteTexture(this.videoTex)
+    gl.deleteTexture(this.overlayTex)
     gl.deleteTexture(this.lutTex)
     gl.deleteTexture(this.curveTex)
     gl.deleteBuffer(this.vbo)
@@ -2248,6 +2525,7 @@ export class WebGLColorEngine {
     gl.deleteProgram(this.fxProg)
     gl.deleteProgram(this.blurProg)
     gl.deleteProgram(this.postProg)
+    gl.deleteProgram(this.compProg)
     gl.deleteProgram(this.opticsProg)
   }
 }
