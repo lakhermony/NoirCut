@@ -1,13 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  estimateBpmFromTimestamps,
-  splitClipListAtTimes,
-  splitEffectClipsAtTimes
-} from '../../shared/beat-sync'
-import { repairTimelineState } from '../../shared/timelineInvariants'
-import {
   cloneColorGrade,
-  computeAutoWhiteBalance,
   computeWhiteBalanceFromRgb,
   defaultColorGrade,
   evaluateColorGrade,
@@ -21,7 +14,6 @@ import {
 } from '../../shared/credits'
 import { BUILTIN_LUTS, type Lut3D } from '../../shared/lut'
 import {
-  EXPORT_RESOLUTION_DIM,
   NOIR_SOUNDSCAPE_PRESETS,
   clipAt,
   clipEnd,
@@ -29,9 +21,7 @@ import {
   cloneKeyframes,
   defaultClipMask,
   defaultClipTransform,
-  defaultExportSettings,
   defaultLanes,
-  defaultSubtitleStyle,
   getOrderedAudioLanes,
   getOrderedVideoLanesAsc,
   isAudioLane,
@@ -42,24 +32,16 @@ import {
   nextAudioLaneId,
   nextFxLaneId,
   nextVideoLaneId,
-  normalizeLanesMap,
   projectEnd,
   rippleCloseGap,
   round3,
-  type CaseMarker,
-  type CaseMarkerColor,
-  type CreditExportOverlay,
-  type ExportSettings,
   type GradeStill,
   type LaneId,
   type LaneMap,
   type NoirSoundscapeId,
-  type SubtitleSegment,
-  type SubtitleStyleConfig,
   type TimelineClip
 } from '../../shared/timeline'
 import { splitKeyframesAt } from '../../shared/audioAutomation'
-import { createDefaultProjectDocument } from '../../shared/history-core'
 import {
   solveRippleDelete,
   solveSplitEdgeTrim,
@@ -71,52 +53,39 @@ import {
   type TimelineClipboardEntry
 } from '../../shared/timelineClipboard'
 import type { EditTool } from './components/timeline/TimelineToolbar'
-import type { NoirCutProject } from '../../shared/project'
 import {
-  CURRENT_PROJECT_SCHEMA_VERSION,
   type HistoryEntry as PatchHistoryEntry,
-  type PendingRecoverySession,
   type ProjectDocument,
   type RecoveryJournalLine
 } from '../../shared/recovery'
 import type {
-  AutosaveStatus,
   EngineInfo,
   MediaItem,
-  RecentProjectEntry,
-  RelinkApplyEntry,
-  SilenceRegion
+  RelinkApplyEntry
 } from '../../shared/types'
 import AudioWorkspace from './components/AudioWorkspace'
-import CommandIsland, { MAIN_TABS } from './components/CommandIsland'
+import CommandIsland from './components/CommandIsland'
 import AboutModal from './components/AboutModal'
 import { MediaRelinkModal } from './components/MediaRelinkModal'
 import ExportModal from './components/ExportModal'
-import ExportWorkspace, { type ExportQueueJob } from './components/ExportWorkspace'
+import ExportWorkspace from './components/ExportWorkspace'
 import EffectsLibraryPanel from './components/effects/EffectsLibraryPanel'
 import EffectStackPanel from './components/effects/EffectStackPanel'
 import GradeWorkspace from './components/GradeWorkspace'
-import {
-  createEffectClip,
-  createEffectInstance,
-  findEffectKeyframeAt,
-  sortEffectsByOrder,
-  type EffectClip,
-  type EffectEasing,
-  type EffectType,
-  type TimelineTransitionKind
-} from '../../shared/effects'
 import LeftPanel from './components/LeftPanel'
 import Monitor from './components/Monitor'
 import NoirLauncher, { type ProjectTemplateId } from './components/NoirLauncher'
 import RightPanel from './components/RightPanel'
 import SubtitlesWorkspace from './components/SubtitlesWorkspace'
 import Timeline from './components/Timeline'
+import { useEffectActions } from './hooks/useEffectActions'
+import { useExportFlow } from './hooks/useExportFlow'
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
+import { useMarkerAndSilenceActions } from './hooks/useMarkerAndSilenceActions'
 import { useMediaLibrary } from './hooks/useMediaLibrary'
 import { getPlayableUrl, usePlayer } from './hooks/usePlayer'
+import { useProjectPersistence } from './hooks/useProjectPersistence'
 import { trackVideoMaskRegion } from './lib/motion-tracker'
-import { renderCreditToPng, renderSubtitlesToPngOverlays } from './lib/credit-export'
-import { ensureCreditFontsReady } from './lib/custom-fonts'
 import { buildProjectTemplatePreset } from './lib/project-templates'
 import { sampleAutoWhiteBalanceFromVideo } from './lib/white-balance'
 import {
@@ -165,14 +134,9 @@ export default function App() {
   const projectIdRef = useRef<string>(
     `proj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
   )
-  const projectPathRef = useRef<string | null>(null)
-  const [projectName, setProjectName] = useState('Adsız Proje')
-  const [pendingRecovery, setPendingRecovery] = useState<PendingRecoverySession | null>(null)
-  const [recoveryBusy, setRecoveryBusy] = useState(false)
   const pendingJournalRef = useRef<RecoveryJournalLine[]>([])
   const patchesSinceSnapshotRef = useRef(0)
   const journalFlushTimerRef = useRef<number | null>(null)
-  const recoverySessionReadyRef = useRef(false)
 
   const flushJournalQueue = useCallback(async () => {
     if (journalFlushTimerRef.current !== null) {
@@ -262,8 +226,6 @@ export default function App() {
   const setExportSettings = useMemo(() => makeDocSetter('exportSettings', 'Export Ayarları'), [makeDocSetter])
 
   const [engine, setEngine] = useState<EngineInfo | null>(null)
-  const [activeMarkerId, setActiveMarkerId] = useState<string | null>(null)
-  const [analyzingMarkers, setAnalyzingMarkers] = useState(false)
   const [copiedGrade, setCopiedGrade] = useState<ColorGrade | null>(null)
   const [proxyPlaybackMode, setProxyPlaybackMode] = useState<ProxyPlaybackMode>('auto')
   const [proxyScale, setProxyScale] = useState<ProxyResolutionScale>('1/2')
@@ -304,64 +266,17 @@ export default function App() {
 
   const [inPoint, setInPoint] = useState<number | null>(null)
   const [outPoint, setOutPoint] = useState<number | null>(null)
-  const [exportOpen, setExportOpen] = useState(false)
   const [relinkOpen, setRelinkOpen] = useState(false)
   const [aboutOpen, setAboutOpen] = useState(false)
-  const [exporting, setExporting] = useState(false)
-  const [exportProgress, setExportProgress] = useState(0)
-  const [exportResultPath, setExportResultPath] = useState<string | null>(null)
-  const [exportError, setExportError] = useState<string | null>(null)
-  const [exportQueue, setExportQueue] = useState<ExportQueueJob[]>([])
-  const [queueRunning, setQueueRunning] = useState(false)
-  const [queuePaused, setQueuePaused] = useState(false)
-  const [renderLogs, setRenderLogs] = useState<string[]>([])
-  const activeQueueJobIdRef = useRef<string | null>(null)
-  const activeJobStartWallRef = useRef<number>(0)
   const [rippleMode, setRippleMode] = useState(false)
-  const [autosaveStatus, setAutosaveStatus] = useState<AutosaveStatus | null>(null)
   const [statusToast, setStatusToast] = useState<string | null>(null)
   const [wbPickerActive, setWbPickerActive] = useState(false)
   const [showLauncher, setShowLauncher] = useState(true)
-  const [appVersion, setAppVersion] = useState('1.0.19')
-  const [recentProjects, setRecentProjects] = useState<RecentProjectEntry[]>(() => {
-    try {
-      const raw = window.localStorage.getItem('noircut.recentProjects.v1')
-      return raw ? (JSON.parse(raw) as RecentProjectEntry[]) : []
-    } catch {
-      return []
-    }
-  })
+  const [appVersion, setAppVersion] = useState('1.0.23')
 
   useEffect(() => {
     window.noircut?.getAppVersion?.().then((v) => {
       if (v) setAppVersion(v)
-    })
-    window.noircut?.getAutosaveStatus?.().then((st) => {
-      if (st) setAutosaveStatus(st)
-    })
-  }, [])
-
-  useEffect(() => {
-    if (!showLauncher) return
-    window.noircut?.getAutosaveStatus?.().then((st) => {
-      if (st) setAutosaveStatus(st)
-    })
-  }, [showLauncher])
-
-  const recordRecentProject = useCallback((filePath?: string) => {
-    if (!filePath) return
-    const name = filePath.split(/[\\/]/).pop()?.replace(/\.noircut$/i, '') || 'NoirCut Projesi'
-    setRecentProjects((prev) => {
-      const next = [
-        { name, path: filePath, openedAt: new Date().toISOString() },
-        ...prev.filter((p) => p.path !== filePath)
-      ].slice(0, 8)
-      try {
-        window.localStorage.setItem('noircut.recentProjects.v1', JSON.stringify(next))
-      } catch {
-        // ignore storage errors
-      }
-      return next
     })
   }, [])
   const nextId = useRef(100)
@@ -435,21 +350,6 @@ export default function App() {
       window.removeEventListener('dragover', preventNav)
       window.removeEventListener('drop', preventNav)
     }
-  }, [])
-
-  useEffect(() => {
-    if (!window.noircut?.onExportProgress) return
-    return window.noircut.onExportProgress((pct) => {
-      setExportProgress(pct)
-      const qid = activeQueueJobIdRef.current
-      if (qid) {
-        const elapsedSec = Math.max(0.1, (performance.now() - activeJobStartWallRef.current) / 1000)
-        const etaSec = pct >= 4 && pct < 100 ? ((100 - pct) / pct) * elapsedSec : null
-        setExportQueue((prev) =>
-          prev.map((j) => (j.id === qid ? { ...j, progress: pct, etaSec } : j))
-        )
-      }
-    })
   }, [])
 
   // Aktif medya seçimi yalnızca seçimi günceller; timeline kurgusunu sıfırlamaz.
@@ -1368,431 +1268,42 @@ export default function App() {
     [mediaMap, dropMediaToLane, showToast]
   )
 
-  const addEffectToClip = useCallback(
-    (clipId: string, effectType: EffectType) => {
-      const target = clips.find((c) => c.id === clipId)
-      if (!target || !isVideoLane(target.lane)) return
-      const existing = sortEffectsByOrder(target.effects)
-      const nextOrder = existing.length > 0 ? existing[existing.length - 1].order + 1 : 0
-      const fx = createEffectInstance(effectType, `fx_${nextId.current++}`, nextOrder)
-      recordHistory(`Efekt Ekle (${fx.name})`)
-      setClips((cs) =>
-        cs.map((c) =>
-          c.id === clipId ? { ...c, effects: [...sortEffectsByOrder(c.effects), fx] } : c
-        )
-      )
-      setSelectedClipId(clipId)
-      showToast(`Efekt eklendi: ${fx.name}`)
-    },
-    [clips, recordHistory, setSelectedClipId, showToast]
-  )
-
-  const toggleClipEffectBypass = useCallback(
-    (effectId: string, explicitClipId?: string) => {
-      const targetId = explicitClipId ?? (targetGradeClip ?? targetEditClip)?.id
-      if (!targetId) return
-      recordHistory('Efekt Bypass')
-      setClips((cs) =>
-        cs.map((c) =>
-          c.id === targetId
-            ? {
-                ...c,
-                effects: (c.effects ?? []).map((e) =>
-                  e.id === effectId ? { ...e, enabled: !e.enabled } : e
-                )
-              }
-            : c
-        )
-      )
-    },
-    [targetGradeClip, targetEditClip, recordHistory]
-  )
-
-  const removeClipEffect = useCallback(
-    (effectId: string) => {
-      const target = targetGradeClip ?? targetEditClip
-      if (!target) return
-      recordHistory('Efekt Kaldır')
-      setClips((cs) =>
-        cs.map((c) =>
-          c.id === target.id
-            ? {
-                ...c,
-                effects: (c.effects ?? [])
-                  .filter((e) => e.id !== effectId)
-                  .map((e, idx) => ({ ...e, order: idx }))
-              }
-            : c
-        )
-      )
-    },
-    [targetGradeClip, targetEditClip, recordHistory]
-  )
-
-  const reorderClipEffects = useCallback(
-    (fromIndex: number, toIndex: number) => {
-      const target = targetGradeClip ?? targetEditClip
-      if (!target) return
-      recordHistory('Efekt Sırala')
-      setClips((cs) =>
-        cs.map((c) => {
-          if (c.id !== target.id) return c
-          const list = sortEffectsByOrder(c.effects)
-          if (
-            fromIndex < 0 ||
-            toIndex < 0 ||
-            fromIndex >= list.length ||
-            toIndex >= list.length
-          ) {
-            return c
-          }
-          const [moved] = list.splice(fromIndex, 1)
-          list.splice(toIndex, 0, moved)
-          return {
-            ...c,
-            effects: list.map((e, idx) => ({ ...e, order: idx }))
-          }
-        })
-      )
-    },
-    [targetGradeClip, targetEditClip, recordHistory]
-  )
-
-  const updateClipEffectParam = useCallback(
-    (effectId: string, param: string, value: number) => {
-      const target = targetGradeClip ?? targetEditClip
-      if (!target) return
-      const localTime = Math.max(0, Math.min(target.duration, player.time - target.start))
-      setClips((cs) =>
-        cs.map((c) => {
-          if (c.id !== target.id) return c
-          return {
-            ...c,
-            effects: (c.effects ?? []).map((e) => {
-              if (e.id !== effectId) return e
-              const hasParamKfs = (e.keyframes ?? []).some((k) => k.param === param)
-              if (!hasParamKfs) {
-                return { ...e, params: { ...e.params, [param]: value } }
-              }
-              const atCur = findEffectKeyframeAt(e, param, localTime)
-              const nextKfs = atCur
-                ? (e.keyframes ?? []).map((k) => (k.id === atCur.id ? { ...k, value } : k))
-                : [
-                    ...(e.keyframes ?? []),
-                    {
-                      id: `ekf_${nextId.current++}`,
-                      time: Number(localTime.toFixed(3)),
-                      param,
-                      value,
-                      easing: 'ease-in-out' as EffectEasing
-                    }
-                  ]
-              return { ...e, params: { ...e.params, [param]: value }, keyframes: nextKfs }
-            })
-          }
-        })
-      )
-    },
-    [targetGradeClip, targetEditClip, player.time]
-  )
-
-  const toggleClipEffectKeyframe = useCallback(
-    (effectId: string, param: string, currentValue: number) => {
-      const target = targetGradeClip ?? targetEditClip
-      if (!target) return
-      const localTime = Math.max(0, Math.min(target.duration, player.time - target.start))
-      recordHistory('Efekt Keyframe')
-      setClips((cs) =>
-        cs.map((c) => {
-          if (c.id !== target.id) return c
-          return {
-            ...c,
-            effects: (c.effects ?? []).map((e) => {
-              if (e.id !== effectId) return e
-              const atCur = findEffectKeyframeAt(e, param, localTime)
-              if (atCur) {
-                return {
-                  ...e,
-                  keyframes: (e.keyframes ?? []).filter((k) => k.id !== atCur.id)
-                }
-              }
-              return {
-                ...e,
-                keyframes: [
-                  ...(e.keyframes ?? []),
-                  {
-                    id: `ekf_${nextId.current++}`,
-                    time: Number(localTime.toFixed(3)),
-                    param,
-                    value: currentValue,
-                    easing: 'ease-in-out'
-                  }
-                ]
-              }
-            })
-          }
-        })
-      )
-    },
-    [targetGradeClip, targetEditClip, player.time, recordHistory]
-  )
-
-  const addEffectClipAt = useCallback(
-    (effectType: EffectType, trackId?: LaneId, startTime?: number) => {
-      const targetTrack = trackId ?? 'FX1'
-      const atTime =
-        typeof startTime === 'number' && Number.isFinite(startTime)
-          ? Math.max(0, startTime)
-          : Math.max(0, player.timeRef.current ?? player.time)
-      const ec = createEffectClip(
-        effectType,
-        `fxc_${nextId.current++}`,
-        targetTrack,
-        atTime,
-        2.0
-      )
-      setLanes((ls) => (ls[targetTrack] ? ls : { ...ls, [targetTrack]: { muted: false, solo: false } }))
-      setEffectClips((prev) => [...prev, ec])
-      setSelectedEffectClipId(ec.id)
-      setSelectedTransitionClipId(null)
-      showToast(`${ec.name} (${targetTrack} @ ${ec.startTime.toFixed(1)}s)`)
-    },
-    [player.time, showToast]
-  )
-
-  const updateEffectClip = useCallback((id: string, patch: Partial<EffectClip>) => {
-    setEffectClips((prev) => prev.map((ec) => (ec.id === id ? { ...ec, ...patch } : ec)))
-  }, [])
-
-  const toggleEffectClipBypass = useCallback((id: string) => {
-    setEffectClips((prev) =>
-      prev.map((ec) => (ec.id === id ? { ...ec, enabled: !ec.enabled } : ec))
-    )
-  }, [])
-
-  const removeEffectClip = useCallback((id: string) => {
-    setEffectClips((prev) => prev.filter((ec) => ec.id !== id))
-    setSelectedEffectClipId((cur) => (cur === id ? null : cur))
-  }, [])
-
-  const updateEffectClipParam = useCallback(
-    (id: string, param: string, value: number) => {
-      const target = effectClips.find((ec) => ec.id === id)
-      if (!target) return
-      const localTime = Math.max(0, Math.min(target.duration, player.time - target.startTime))
-      setEffectClips((prev) =>
-        prev.map((ec) => {
-          if (ec.id !== id) return ec
-          const hasKfs = (ec.keyframes ?? []).some((k) => k.param === param)
-          if (!hasKfs) {
-            return { ...ec, params: { ...ec.params, [param]: value } }
-          }
-          const atCur = findEffectKeyframeAt(ec, param, localTime)
-          const nextKfs = atCur
-            ? (ec.keyframes ?? []).map((k) => (k.id === atCur.id ? { ...k, value } : k))
-            : [
-                ...(ec.keyframes ?? []),
-                {
-                  id: `eckf_${nextId.current++}`,
-                  time: Number(localTime.toFixed(3)),
-                  param,
-                  value,
-                  easing: ec.easing ?? 'ease-in-out'
-                }
-              ]
-          return { ...ec, params: { ...ec.params, [param]: value }, keyframes: nextKfs }
-        })
-      )
-    },
-    [effectClips, player.time]
-  )
-
-  const toggleEffectClipKeyframe = useCallback(
-    (id: string, param: string, currentValue: number) => {
-      const target = effectClips.find((ec) => ec.id === id)
-      if (!target) return
-      const localTime = Math.max(0, Math.min(target.duration, player.time - target.startTime))
-      setEffectClips((prev) =>
-        prev.map((ec) => {
-          if (ec.id !== id) return ec
-          const atCur = findEffectKeyframeAt(ec, param, localTime)
-          if (atCur) {
-            return {
-              ...ec,
-              keyframes: (ec.keyframes ?? []).filter((k) => k.id !== atCur.id)
-            }
-          }
-          return {
-            ...ec,
-            keyframes: [
-              ...(ec.keyframes ?? []),
-              {
-                id: `eckf_${nextId.current++}`,
-                time: Number(localTime.toFixed(3)),
-                param,
-                value: currentValue,
-                easing: ec.easing ?? 'ease-in-out'
-              }
-            ]
-          }
-        })
-      )
-    },
-    [effectClips, player.time]
-  )
-
-  const setEffectClipKeyframeEasing = useCallback(
-    (id: string, param: string, easing: EffectEasing) => {
-      const target = effectClips.find((ec) => ec.id === id)
-      if (!target) return
-      const localTime = Math.max(0, Math.min(target.duration, player.time - target.startTime))
-      setEffectClips((prev) =>
-        prev.map((ec) => {
-          if (ec.id !== id) return ec
-          const atCur = findEffectKeyframeAt(ec, param, localTime)
-          if (!atCur) return { ...ec, easing }
-          return {
-            ...ec,
-            easing,
-            keyframes: (ec.keyframes ?? []).map((k) =>
-              k.id === atCur.id ? { ...k, easing } : k
-            )
-          }
-        })
-      )
-    },
-    [effectClips, player.time]
-  )
-
-  const applyTransitionToClip = useCallback(
-    (clipId: string, transitionType: TimelineTransitionKind) => {
-      const target = clips.find((c) => c.id === clipId)
-      if (!target || !isVideoLane(target.lane)) return
-      recordHistory(`Geçiş Ekle (${transitionType})`)
-      setClips((cs) =>
-        cs.map((c) =>
-          c.id === clipId
-            ? {
-                ...c,
-                transitionType,
-                transitionDuration: c.transitionDuration ?? 0.5,
-                transitionEasing: c.transitionEasing ?? 'ease-in-out'
-              }
-            : c
-        )
-      )
-      setSelectedTransitionClipId(clipId)
-      showToast(`Geçiş uygulandı: ${transitionType}`)
-    },
-    [clips, recordHistory, showToast]
-  )
-
-  const updateClipTransition = useCallback(
-    (
-      clipId: string,
-      patch: { transitionDuration?: number; transitionEasing?: EffectEasing }
-    ) => {
-      setClips((cs) => cs.map((c) => (c.id === clipId ? { ...c, ...patch } : c)))
-    },
-    []
-  )
-
-  const removeClipTransition = useCallback(
-    (clipId: string) => {
-      recordHistory('Geçişi Kaldır')
-      setClips((cs) =>
-        cs.map((c) =>
-          c.id === clipId
-            ? { ...c, transitionType: 'none', transitionDuration: undefined }
-            : c
-        )
-      )
-      setSelectedTransitionClipId((cur) => (cur === clipId ? null : cur))
-    },
-    [recordHistory]
-  )
-
-  const handleFreezeFrame = useCallback(
-    (clipId: string, localTime: number) => {
-      const target = clips.find((c) => c.id === clipId)
-      if (!target) return
-      const freezeDur = 2.0
-      const srcTime = Number((target.in + localTime * ((target.speed ?? 100) / 100)).toFixed(3))
-      const cutAt = Number((target.start + localTime).toFixed(3))
-      recordHistory('Freeze Frame (Kare Dondur)')
-      setClips((cs) => {
-        const before: TimelineClip = {
-          ...target,
-          duration: Math.max(0.1, Number(localTime.toFixed(3)))
-        }
-        const frozen: TimelineClip = {
-          ...target,
-          id: `c_frz_${nextId.current++}`,
-          name: `${target.name} (Freeze)`,
-          start: cutAt,
-          in: srcTime,
-          duration: freezeDur,
-          speed: 25,
-          freezeAtSourceTime: srcTime,
-          keyframes: undefined
-        }
-        const after: TimelineClip | null =
-          target.duration - localTime > 0.1
-            ? {
-                ...target,
-                id: `c_aft_${nextId.current++}`,
-                start: Number((cutAt + freezeDur).toFixed(3)),
-                in: srcTime,
-                duration: Number((target.duration - localTime).toFixed(3))
-              }
-            : null
-        const out: TimelineClip[] = []
-        for (const c of cs) {
-          if (c.id === clipId) {
-            if (localTime > 0.08) out.push(before)
-            out.push(frozen)
-            if (after) out.push(after)
-          } else if (c.lane === target.lane && c.start >= cutAt) {
-            out.push({ ...c, start: Number((c.start + freezeDur).toFixed(3)) })
-          } else {
-            out.push(c)
-          }
-        }
-        return out
-      })
-      showToast(`Freeze Frame eklendi (${freezeDur}s @ ${srcTime.toFixed(2)}s)`)
-    },
-    [clips, recordHistory, showToast]
-  )
-
-  const setClipEffectKeyframeEasing = useCallback(
-    (effectId: string, param: string, easing: EffectEasing) => {
-      const target = targetGradeClip ?? targetEditClip
-      if (!target) return
-      const localTime = Math.max(0, Math.min(target.duration, player.time - target.start))
-      recordHistory('Efekt Keyframe Eğrisi')
-      setClips((cs) =>
-        cs.map((c) => {
-          if (c.id !== target.id) return c
-          return {
-            ...c,
-            effects: (c.effects ?? []).map((e) => {
-              if (e.id !== effectId) return e
-              const atCur = findEffectKeyframeAt(e, param, localTime)
-              if (!atCur) return e
-              return {
-                ...e,
-                keyframes: (e.keyframes ?? []).map((k) =>
-                  k.id === atCur.id ? { ...k, easing } : k
-                )
-              }
-            })
-          }
-        })
-      )
-    },
-    [targetGradeClip, targetEditClip, player.time, recordHistory]
-  )
+  const {
+    addEffectToClip,
+    toggleClipEffectBypass,
+    removeClipEffect,
+    reorderClipEffects,
+    updateClipEffectParam,
+    toggleClipEffectKeyframe,
+    setClipEffectKeyframeEasing,
+    addEffectClipAt,
+    updateEffectClip,
+    toggleEffectClipBypass,
+    removeEffectClip,
+    updateEffectClipParam,
+    toggleEffectClipKeyframe,
+    setEffectClipKeyframeEasing,
+    applyTransitionToClip,
+    updateClipTransition,
+    removeClipTransition,
+    handleFreezeFrame
+  } = useEffectActions({
+    clips,
+    effectClips,
+    targetGradeClip,
+    targetEditClip,
+    playerTime: player.time,
+    playerTimeRef: player.timeRef,
+    nextIdRef: nextId,
+    setClips,
+    setLanes,
+    setEffectClips,
+    setSelectedClipId,
+    setSelectedEffectClipId,
+    setSelectedTransitionClipId,
+    recordHistory,
+    showToast
+  })
 
   const handleRemoveMedia = useCallback(
     (mediaId: string) => {
@@ -1951,215 +1462,37 @@ export default function App() {
   }, [recordHistory, showToast])
 
   // 1) Sahne İşaretçileri ve Yönetmen Notları (Case Markers)
-  const handleAddMarkerAtPlayhead = useCallback(() => {
-    const t = Number(player.timeRef.current.toFixed(3))
-    const cur = stateSnapshotRef.current.markers
-    const existing = cur.find((m) => Math.abs(m.time - t) < 0.08)
-    if (existing) {
-      setActiveMarkerId(existing.id)
-      showToast(`◆ Sahne İşaretçisi açıldı: ${existing.title}`)
-      return
-    }
-    const palette: CaseMarkerColor[] = ['amber', 'crimson', 'emerald', 'cyan', 'violet']
-    const color = palette[cur.length % palette.length]
-    const newMarker: CaseMarker = {
-      id: `marker-${nextId.current++}`,
-      time: t,
-      title: `Sahne #${cur.length + 1}`,
-      note: '',
-      color
-    }
-    recordHistory('Sahne İşaretçisi Ekle')
-    setMarkers((ms) => [...ms, newMarker].sort((a, b) => a.time - b.time))
-    setActiveMarkerId(newMarker.id)
-    showToast(`◆ Sahne İşaretçisi eklendi (${t.toFixed(2)}s)`)
-  }, [player.timeRef, recordHistory, showToast])
-
-  const handleDetectMarkers = useCallback(
-    async (kind: 'scene-cut' | 'audio-transient') => {
-      const clip = targetEditClip
-      if (!clip || !clip.mediaId || analyzingMarkers) return
-      setAnalyzingMarkers(true)
-      try {
-        const res =
-          kind === 'scene-cut'
-            ? await window.noircut?.detectSceneCuts?.(clip.mediaId, 0.32)
-            : await window.noircut?.detectAudioTransients?.(clip.mediaId, 0.65)
-        if (!res?.ok) {
-          showToast(res?.error || 'Analiz başarısız oldu')
-          return
-        }
-        const spd = Math.max(0.25, Math.min(4, (clip.speed ?? 100) / 100))
-        const srcEnd = clip.in + clip.duration * spd
-        const mapped = res.timestamps
-          .filter((ts) => ts > clip.in + 0.05 && ts < srcEnd - 0.05)
-          .map((ts) => Number((clip.start + (ts - clip.in) / spd).toFixed(3)))
-        if (mapped.length === 0) {
-          showToast(
-            kind === 'scene-cut'
-              ? 'Seçili klipte sert sahne kesimi bulunamadı'
-              : 'Seçili klipte belirgin ses transient vuruşu bulunamadı'
-          )
-          return
-        }
-        recordHistory(kind === 'scene-cut' ? 'Sahne Kesimi İşaretçileri' : 'Ses Transient İşaretçileri')
-        const added: CaseMarker[] = mapped.map((timeSec, idx) => ({
-          id: `marker-${nextId.current++}-${idx}`,
-          time: timeSec,
-          title: kind === 'scene-cut' ? `Kesim ${idx + 1}` : `Vuruş ${idx + 1}`,
-          note: kind === 'scene-cut' ? 'FFmpeg Scene Cut' : 'PCM Audio Transient',
-          color: kind === 'scene-cut' ? 'amber' : 'cyan',
-          kind
-        }))
-        setMarkers((ms) => [...ms.filter((m) => m.kind !== kind), ...added].sort((a, b) => a.time - b.time))
-        const bpmEst = kind === 'audio-transient' ? estimateBpmFromTimestamps(mapped) : null
-        showToast(
-          `${added.length} ${kind === 'scene-cut' ? 'sahne kesimi' : 'ses transient'} işaretçisi eklendi${
-            bpmEst ? ` (~${bpmEst.bpm} BPM)` : ''
-          }`
-        )
-      } finally {
-        setAnalyzingMarkers(false)
-      }
-    },
-    [analyzingMarkers, recordHistory, showToast, targetEditClip]
-  )
-
-  const audioTransientTimes = useMemo(
-    () =>
-      markers
-        .filter((m) => m.kind === 'audio-transient')
-        .map((m) => m.time)
-        .sort((a, b) => a - b),
-    [markers]
-  )
-
-  const detectedBpm = useMemo(
-    () => estimateBpmFromTimestamps(audioTransientTimes)?.bpm ?? null,
-    [audioTransientTimes]
-  )
-
-  const handleClearTransients = useCallback(() => {
-    recordHistory('Ritim İşaretçilerini Temizle')
-    setMarkers((ms) => ms.filter((m) => m.kind !== 'audio-transient'))
-    showToast('Ses transient işaretçileri temizlendi')
-  }, [recordHistory, showToast])
-
-  const handleBeatSyncSplit = useCallback(() => {
-    if (audioTransientTimes.length === 0) {
-      showToast('Önce "Ses Transient" ile ritim noktalarını algılayın')
-      return
-    }
-    const snap = stateSnapshotRef.current
-    const lockedLanes: Record<string, boolean> = {}
-    for (const [k, v] of Object.entries(snap.lanes)) {
-      if (v?.locked) lockedLanes[k] = true
-    }
-
-    if (selectedEffectClipId) {
-      const targetIds = new Set([selectedEffectClipId])
-      const res = splitEffectClipsAtTimes(
-        effectClips,
-        targetIds,
-        audioTransientTimes,
-        () => `fxc_${nextId.current++}`
-      )
-      if (res.splitCount === 0) {
-        showToast('Seçili FX bloğunun içinde bölünecek ritim noktası yok')
-        return
-      }
-      recordHistory('Beat Sync FX Bölme')
-      setEffectClips(res.effectClips)
-      showToast(
-        `${res.splitCount} FX ritim kesimi uygulandı${detectedBpm ? ` (${detectedBpm} BPM)` : ''}`
-      )
-      return
-    }
-
-    const chosenIds = new Set<string>(
-      snap.selectedClipIds.length > 0
-        ? snap.selectedClipIds
-        : snap.selectedClipId
-          ? [snap.selectedClipId]
-          : snap.clips.filter((c) => c.lane === 'V1').map((c) => c.id)
-    )
-    // Bağlı A/V veya grup eşlerini de dahil et
-    for (const c of snap.clips) {
-      if (!chosenIds.has(c.id)) continue
-      for (const other of snap.clips) {
-        if (
-          other.id === c.linkedClipId ||
-          other.linkedClipId === c.id ||
-          (c.groupId && other.groupId === c.groupId)
-        ) {
-          chosenIds.add(other.id)
-        }
-      }
-    }
-
-    const res = splitClipListAtTimes(
-      snap.clips,
-      chosenIds,
-      audioTransientTimes,
-      lockedLanes,
-      () => `clip-${nextId.current++}`
-    )
-    if (res.splitCount === 0) {
-      showToast('Seçili kliplerin içinde bölünecek ritim noktası yok')
-      return
-    }
-    recordHistory('Beat Sync Ritim Kesimi')
-    setClips(res.clips)
-    showToast(
-      `${res.splitCount} ritim kesimi uygulandı${detectedBpm ? ` (${detectedBpm} BPM)` : ''}`
-    )
-  }, [audioTransientTimes, detectedBpm, effectClips, recordHistory, selectedEffectClipId, showToast])
-
-  const handleUpdateMarker = useCallback(
-    (id: string, patch: Partial<CaseMarker>) => {
-      recordHistory('Yönetmen Notu Güncelle', `marker-${id}`)
-      setMarkers((ms) =>
-        ms.map((m) => (m.id === id ? { ...m, ...patch } : m)).sort((a, b) => a.time - b.time)
-      )
-    },
-    [recordHistory]
-  )
-
-  const handleDeleteMarker = useCallback(
-    (id: string) => {
-      recordHistory('Sahne İşaretçisi Sil')
-      setMarkers((ms) => ms.filter((m) => m.id !== id))
-      setActiveMarkerId((cur) => (cur === id ? null : cur))
-      showToast('Sahne işaretçisi silindi')
-    },
-    [recordHistory, showToast]
-  )
-
-  const handleStepMarker = useCallback(
-    (dir: -1 | 1) => {
-      const sorted = [...stateSnapshotRef.current.markers].sort((a, b) => a.time - b.time)
-      if (sorted.length === 0) return
-      const curT = player.timeRef.current
-      let target: CaseMarker | undefined
-      if (dir > 0) {
-        target = sorted.find((m) => m.time > curT + 0.04) ?? sorted[0]
-      } else {
-        for (let i = sorted.length - 1; i >= 0; i--) {
-          if (sorted[i].time < curT - 0.04) {
-            target = sorted[i]
-            break
-          }
-        }
-        if (!target) target = sorted[sorted.length - 1]
-      }
-      if (target) {
-        player.seek(target.time)
-        setActiveMarkerId(target.id)
-        showToast(`◆ ${target.title} (${target.time.toFixed(2)}s)`)
-      }
-    },
-    [player, showToast]
-  )
+  const {
+    activeMarkerId,
+    setActiveMarkerId,
+    analyzingMarkers,
+    audioTransientTimes,
+    detectedBpm,
+    handleAddMarkerAtPlayhead,
+    handleDetectMarkers,
+    handleClearTransients,
+    handleBeatSyncSplit,
+    handleUpdateMarker,
+    handleDeleteMarker,
+    handleStepMarker,
+    handleAddMarkersFromSilence,
+    handleSplitClipsAtSilence,
+    handleRemoveDetectedSilence
+  } = useMarkerAndSilenceActions({
+    markers,
+    effectClips,
+    targetEditClip,
+    selectedEffectClipId,
+    stateSnapshotRef,
+    playerTimeRef: player.timeRef,
+    seekTo: player.seek,
+    nextIdRef: nextId,
+    setClips,
+    setMarkers,
+    setEffectClips,
+    recordHistory,
+    showToast
+  })
 
   // 2) Anlık Kare Yakalama (Grab Still) & Renk Kopyala / Yapıştır
   const handleGrabStill = useCallback(() => {
@@ -2372,362 +1705,40 @@ export default function App() {
   )
 
   // Sessizlik Algılama (Silence Detection) Aksiyonları (Kullanıcı Onaylı)
-  const handleAddMarkersFromSilence = useCallback(
-    (regions: SilenceRegion[]) => {
-      if (regions.length === 0) return
-      recordHistory(`Sessizlik İşaretçileri (${regions.length})`)
-      setMarkers((ms) => {
-        const added: CaseMarker[] = regions.map((r, idx) => ({
-          id: `marker-${nextId.current++}`,
-          time: round3(r.start),
-          title: `Sessiz #${idx + 1} (${r.duration.toFixed(2)}s)`,
-          note: `${r.avgDb} dB · ${r.start.toFixed(2)}s – ${r.end.toFixed(2)}s`,
-          color: 'cyan'
-        }))
-        return [...ms, ...added].sort((a, b) => a.time - b.time)
-      })
-      showToast(`${regions.length} sessiz bölge için timeline işaretçisi eklendi`)
-    },
-    [recordHistory, showToast]
-  )
-
-  const handleSplitClipsAtSilence = useCallback(
-    (regions: SilenceRegion[], syncLinked: boolean) => {
-      if (regions.length === 0) return
-      recordHistory('Sessizlik Sınırlarından Klipleri Böl')
-      const cutTimes = Array.from(
-        new Set(regions.flatMap((r) => [round3(r.start), round3(r.end)]))
-      ).sort((a, b) => a - b)
-
-      setClips((prev) => {
-        let current = prev
-        for (const t of cutTimes) {
-          current = current.flatMap((c) => {
-            if (stateSnapshotRef.current.lanes[c.lane]?.locked) return [c]
-            if (!syncLinked && isVideoLane(c.lane) && c.audioDetached) return [c]
-            if (t <= c.start + 0.06 || t >= clipEndExact(c) - 0.06) return [c]
-            const leftDur = round3(t - c.start)
-            const rightDur = round3(clipEndExact(c) - t)
-            const spd = Math.max(0.25, Math.min(4.0, (c.speed ?? 100) / 100))
-            const left: TimelineClip = {
-              ...c,
-              duration: leftDur,
-              fadeIn: Math.min(c.fadeIn, leftDur),
-              fadeOut: 0
-            }
-            const right: TimelineClip = {
-              ...c,
-              id: `clip-${nextId.current++}`,
-              start: t,
-              in: round3(c.in + leftDur * spd),
-              duration: rightDur,
-              fadeIn: 0,
-              fadeOut: Math.min(c.fadeOut, rightDur),
-              linkedClipId: null
-            }
-            return [left, right]
-          })
-        }
-        return current
-      })
-      showToast(`${regions.length} sessiz bölge sınırından klipler bölündü`)
-    },
-    [recordHistory, showToast]
-  )
-
-  const handleRemoveDetectedSilence = useCallback(
-    (regions: SilenceRegion[], syncLinked: boolean) => {
-      if (regions.length === 0) return
-      recordHistory('Sessiz Bölgeleri Çıkar & Boşlukları Kapat')
-      const sortedRegs = [...regions].sort((a, b) => a.start - b.start)
-
-      setClips((prev) => {
-        let current = prev
-        for (const reg of sortedRegs) {
-          current = current.flatMap((c) => {
-            if (stateSnapshotRef.current.lanes[c.lane]?.locked) return [c]
-            if (!syncLinked && isVideoLane(c.lane) && c.audioDetached) return [c]
-            const cEnd = clipEndExact(c)
-            if (reg.end <= c.start + 0.04 || reg.start >= cEnd - 0.04) return [c]
-            const spd = Math.max(0.25, Math.min(4.0, (c.speed ?? 100) / 100))
-            const pieces: TimelineClip[] = []
-            if (reg.start > c.start + 0.08) {
-              const leftDur = round3(reg.start - c.start)
-              pieces.push({
-                ...c,
-                duration: leftDur,
-                fadeIn: Math.min(c.fadeIn, leftDur),
-                fadeOut: 0
-              })
-            }
-            if (reg.end < cEnd - 0.08) {
-              const offset = round3(reg.end - c.start)
-              const rightDur = round3(cEnd - reg.end)
-              pieces.push({
-                ...c,
-                id: pieces.length === 0 ? c.id : `clip-${nextId.current++}`,
-                start: round3(reg.end),
-                in: round3(c.in + offset * spd),
-                duration: rightDur,
-                fadeIn: 0,
-                fadeOut: Math.min(c.fadeOut, rightDur),
-                linkedClipId: null
-              })
-            }
-            return pieces
-          })
-        }
-        // Her kanalda oluşan boşlukları sırayla kapat
-        const byLane = new Map<LaneId, TimelineClip[]>()
-        for (const c of current) {
-          const arr = byLane.get(c.lane) ?? []
-          arr.push(c)
-          byLane.set(c.lane, arr)
-        }
-        const repositioned = new Map<string, number>()
-        for (const [, laneList] of byLane.entries()) {
-          laneList.sort((a, b) => a.start - b.start)
-          let cursor = 0
-          for (const c of laneList) {
-            repositioned.set(c.id, round3(cursor))
-            cursor = round3(cursor + c.duration)
-          }
-        }
-        return current.map((c) =>
-          repositioned.has(c.id) ? { ...c, start: repositioned.get(c.id)! } : c
-        )
-      })
-      showToast(`${regions.length} sessiz bölge çıkarıldı ve senkron korundu`)
-    },
-    [recordHistory, showToast]
-  )
-
-  const buildCurrentDocument = useCallback(
-    (): ProjectDocument => ({
-      ...history.docRef.current.present,
-      schemaVersion: CURRENT_PROJECT_SCHEMA_VERSION,
-      activeMediaId: lib.activeId,
-      mediaRefs: lib.items.map((m) => ({
-        id: m.id,
-        path: m.path,
-        name: m.name,
-        fileSize: m.fileSize,
-        duration: m.duration,
-        partialHash: m.partialHash,
-        mediaKind: m.mediaKind
-      }))
-    }),
-    [history.docRef, lib.activeId, lib.items]
-  )
-
-  const buildCurrentProject = useCallback(
-    (): NoirCutProject => ({
-      version: 1,
-      schemaVersion: CURRENT_PROJECT_SCHEMA_VERSION,
-      savedAt: new Date().toISOString(),
-      activeMediaId: lib.activeId,
-      mediaRefs: lib.items.map((m) => ({
-        id: m.id,
-        path: m.path,
-        name: m.name,
-        fileSize: m.fileSize,
-        duration: m.duration,
-        partialHash: m.partialHash,
-        mediaKind: m.mediaKind
-      })),
-      clips,
-      effectClips,
-      lanes,
-      markers,
-      stills,
-      subtitles,
-      subtitleStyle,
-      masterGainDb,
-      autoDucking,
-      customLuts,
-      draftCredit,
-      fallbackGrade,
-      exportSettings
-    }),
-    [
-      autoDucking,
-      clips,
-      customLuts,
-      draftCredit,
-      effectClips,
-      exportSettings,
-      fallbackGrade,
-      lanes,
-      lib.activeId,
-      lib.items,
-      markers,
-      masterGainDb,
-      stills,
-      subtitleStyle,
-      subtitles
-    ]
-  )
-
-  // Kurtarma oturumu başlatma (projeye ilk klip/işaretçi eklendiğinde veya açıldığında)
-  useEffect(() => {
-    if (recoverySessionReadyRef.current) return
-    if (clips.length === 0 && markers.length === 0 && subtitles.length === 0) return
-    recoverySessionReadyRef.current = true
-    void window.noircut?.recoveryInitSession?.({
-      projectId: projectIdRef.current,
-      projectName,
-      projectPath: projectPathRef.current,
-      document: buildCurrentDocument()
-    })
-  }, [buildCurrentDocument, clips.length, markers.length, projectName, subtitles.length])
-
-  // Katman 2 (Full Snapshot): isDirty iken, sürükleme ve oynatma dışındayken her 45sn veya 50 patch'te tam snapshot yaz
-  const writeFullRecoverySnapshot = useCallback(async () => {
-    if (!window.noircut?.recoveryWriteSnapshot) return
-    if (!history.isDirty || history.isInTransaction || player.playing) return
-    await flushJournalQueue()
-    await window.noircut.recoveryWriteSnapshot({
-      projectId: projectIdRef.current,
-      document: buildCurrentDocument()
-    })
-    patchesSinceSnapshotRef.current = 0
-  }, [buildCurrentDocument, flushJournalQueue, history.isDirty, history.isInTransaction, player.playing])
-
-  useEffect(() => {
-    if (patchesSinceSnapshotRef.current >= 50 && !history.isInTransaction && !player.playing) {
-      void writeFullRecoverySnapshot()
-    }
-  }, [history.currentRevisionId, history.isInTransaction, player.playing, writeFullRecoverySnapshot])
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      void writeFullRecoverySnapshot()
-    }, 45_000)
-    return () => window.clearInterval(timer)
-  }, [writeFullRecoverySnapshot])
-
-  // Başlangıçta çökme kurtarma kontrolü
-  useEffect(() => {
-    let alive = true
-    void window.noircut?.recoveryCheckPending?.().then((sessions) => {
-      if (alive && sessions && sessions.length > 0) {
-        setPendingRecovery(sessions[0])
-      }
-    })
-    return () => {
-      alive = false
-    }
-  }, [])
-
-  // Pencere başlığı ve kapanış koruması için isDirty senkronu
-  useEffect(() => {
-    document.title = `NoirCut — ${projectName}${history.isDirty ? ' •' : ''}`
-    window.noircut?.projectSetDirty?.(history.isDirty)
-  }, [history.isDirty, projectName])
-
-  // Global slider transaction gruplaması (<input type="range">)
-  useEffect(() => {
-    let activeSliderTx = false
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as HTMLElement | null
-      if (target && target.tagName === 'INPUT' && (target as HTMLInputElement).type === 'range') {
-        if (!history.docRef.current.transaction) {
-          activeSliderTx = true
-          history.beginTransaction('Parametre Ayarı')
-        }
-      }
-    }
-    const onPointerUp = () => {
-      if (activeSliderTx) {
-        activeSliderTx = false
-        history.commitTransaction()
-      }
-    }
-    const onAbort = () => {
-      if (activeSliderTx) {
-        activeSliderTx = false
-        history.abortTransaction()
-      }
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && activeSliderTx) {
-        e.preventDefault()
-        onAbort()
-      }
-    }
-    window.addEventListener('pointerdown', onPointerDown, true)
-    window.addEventListener('pointerup', onPointerUp, true)
-    window.addEventListener('pointercancel', onPointerUp, true)
-    window.addEventListener('blur', onAbort)
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown, true)
-      window.removeEventListener('pointerup', onPointerUp, true)
-      window.removeEventListener('pointercancel', onPointerUp, true)
-      window.removeEventListener('blur', onAbort)
-      window.removeEventListener('keydown', onKeyDown, true)
-    }
-  }, [history])
-
-  // Eski autosave anlık görüntü desteği (NoirLauncher uyumluluğu)
-  useEffect(() => {
-    if (clips.length === 0 && markers.length === 0) return
-    if (!window.noircut?.writeAutosave) return
-    const timer = window.setTimeout(() => {
-      void window.noircut?.writeAutosave?.(buildCurrentProject(), 'Otomatik Yedek')
-    }, 8000)
-    return () => window.clearTimeout(timer)
-  }, [buildCurrentProject, clips.length, markers.length])
-
-  const handleSaveProject = useCallback(async (): Promise<boolean> => {
-    if (!window.noircut?.saveProject) return false
-    const project = buildCurrentProject()
-    const res = await window.noircut.saveProject(project)
-    if (res.canceled) return false
-    if (res.ok) {
-      history.markSaved()
-      if (res.path) {
-        projectPathRef.current = res.path
-        setProjectName(res.path.split(/[\\/]/).pop()?.replace(/\.noircut$/i, '') || 'Proje')
-        recordRecentProject(res.path)
-      }
-      patchesSinceSnapshotRef.current = 0
-      pendingJournalRef.current = []
-      void window.noircut?.recoveryWriteSnapshot?.({
-        projectId: projectIdRef.current,
-        document: buildCurrentDocument()
-      })
-      void window.noircut?.dismissAutosave?.()
-      showToast(`Proje kaydedildi: ${res.path?.split(/[\\/]/).pop() ?? ''}`)
-      return true
-    } else {
-      alert(`Proje kaydedilemedi:\n${res.error ?? 'Bilinmeyen hata'}`)
-      return false
-    }
-  }, [buildCurrentDocument, buildCurrentProject, history, recordRecentProject, showToast])
-
-  // Kapanışta "Kaydet" seçildiğinde main process'ten gelen istek
-  useEffect(() => {
-    if (!window.noircut?.onAppRequestSaveBeforeQuit) return
-    return window.noircut.onAppRequestSaveBeforeQuit(() => {
-      void handleSaveProject().then((ok) => {
-        if (ok) {
-          window.noircut?.projectConfirmQuitSaved?.()
-        }
-      })
-    })
-  }, [handleSaveProject])
-
-  const handleArchiveProject = useCallback(async () => {
-    if (!window.noircut?.archiveProject) return
-    const res = await window.noircut.archiveProject(buildCurrentProject())
-    if (res.canceled) return
-    if (res.ok) {
-      showToast(`Proje paketlendi (${res.copiedFiles ?? 0} medya): ${res.dirPath ?? ''}`)
-    } else {
-      alert(`Proje paketlenemedi:\n${res.error ?? 'Bilinmeyen hata'}`)
-    }
-  }, [buildCurrentProject, showToast])
+  const {
+    projectName,
+    pendingRecovery,
+    recoveryBusy,
+    autosaveStatus,
+    recentProjects,
+    handleSaveProject,
+    handleArchiveProject,
+    handleRestoreAutosave,
+    handleDismissAutosave,
+    handleLoadProject,
+    handleOpenRecentProject,
+    handleStartFreshStudio,
+    handleRecoverSession,
+    handleOpenOriginalFromRecovery,
+    handleSaveAsFromRecovery
+  } = useProjectPersistence({
+    history,
+    activeMediaId: lib.activeId,
+    mediaItems: lib.items,
+    replaceAllMedia: lib.replaceAll,
+    playing: player.playing,
+    seekTo: player.seek,
+    setActiveMarkerId,
+    setSelectedClipId,
+    showLauncher,
+    setShowLauncher,
+    setRelinkOpen,
+    showToast,
+    projectIdRef,
+    pendingJournalRef,
+    patchesSinceSnapshotRef,
+    flushJournalQueue
+  })
 
   const handleInsertFromSource = useCallback(
     (m: MediaItem, inTime: number, outTime: number) => {
@@ -2751,103 +1762,6 @@ export default function App() {
     },
     [player.time, showToast]
   )
-
-  const applyLoadedProjectResult = useCallback(
-    (
-      res: Awaited<ReturnType<NonNullable<typeof window.noircut>['loadProject']>>,
-      opts?: { markDirty?: boolean; overrideName?: string }
-    ) => {
-      if (!res.ok || !res.project) {
-        alert(`Proje açılamadı:\n${res.error ?? 'Bilinmeyen hata'}`)
-        return false
-      }
-      const proj = res.project
-      const nextLanes = normalizeLanesMap(proj.lanes, proj.clips)
-      const repaired = repairTimelineState({
-        clips: proj.clips ?? [],
-        lanes: nextLanes
-      })
-      if (repaired.repairs.length > 0) {
-        console.warn('[TimelineRepair] Proje yüklenirken otomatik onarımlar uygulandı:', repaired.repairs)
-      }
-      const nextDoc: ProjectDocument = {
-        schemaVersion: proj.schemaVersion ?? CURRENT_PROJECT_SCHEMA_VERSION,
-        activeMediaId: proj.activeMediaId ?? null,
-        mediaRefs: proj.mediaRefs ?? [],
-        clips: repaired.clips,
-        effectClips: proj.effectClips ?? [],
-        lanes: repaired.lanes,
-        customLuts: proj.customLuts ?? {},
-        draftCredit: proj.draftCredit ?? defaultCreditConfig('noir-opening'),
-        fallbackGrade: proj.fallbackGrade ?? defaultColorGrade(),
-        exportSettings: proj.exportSettings ?? defaultExportSettings(),
-        markers: proj.markers ?? [],
-        stills: proj.stills ?? [],
-        autoDucking: Boolean(proj.autoDucking),
-        subtitles: proj.subtitles ?? [],
-        subtitleStyle: proj.subtitleStyle ?? defaultSubtitleStyle(),
-        masterGainDb: typeof proj.masterGainDb === 'number' ? proj.masterGainDb : 0
-      }
-
-      lib.replaceAll(res.mediaItems ?? [], proj.activeMediaId ?? null)
-      history.resetDocument(nextDoc, !opts?.markDirty)
-      setActiveMarkerId(null)
-      setSelectedClipId(null)
-      player.seek(0)
-
-      const resolvedName =
-        opts?.overrideName ||
-        res.path?.split(/[\\/]/).pop()?.replace(/\.noircut$/i, '') ||
-        'Adsız Proje'
-      projectPathRef.current = res.path ?? null
-      setProjectName(resolvedName)
-      recoverySessionReadyRef.current = true
-      patchesSinceSnapshotRef.current = 0
-      pendingJournalRef.current = []
-
-      void window.noircut?.recoveryInitSession?.({
-        projectId: projectIdRef.current,
-        projectName: resolvedName,
-        projectPath: projectPathRef.current,
-        document: nextDoc
-      })
-
-      if (res.path) recordRecentProject(res.path)
-      setShowLauncher(false)
-
-      const offlineLoaded = (res.mediaItems ?? []).filter((m) => m.isOffline)
-      if (offlineLoaded.length > 0) {
-        setRelinkOpen(true)
-        showToast(`${offlineLoaded.length} kayıp medya tespit edildi — Relink penceresi açıldı`)
-      } else if (res.mediaErrors && res.mediaErrors.length > 0) {
-        alert(`Bazı medya dosyaları bulunamadı:\n${res.mediaErrors.join('\n')}`)
-      }
-      showToast(
-        res.path
-          ? `Proje yüklendi: ${res.path.split(/[\\/]/).pop() ?? ''}`
-          : 'Otomatik yedekten oturum kurtarıldı'
-      )
-      return true
-    },
-    [history, lib, player, recordRecentProject, setSelectedClipId, showToast]
-  )
-
-  const handleRestoreAutosave = useCallback(
-    async (snapshotId: string) => {
-      if (!window.noircut?.restoreAutosave) return
-      const res = await window.noircut.restoreAutosave(snapshotId)
-      if (applyLoadedProjectResult(res)) {
-        const st = await window.noircut.getAutosaveStatus?.()
-        if (st) setAutosaveStatus(st)
-      }
-    },
-    [applyLoadedProjectResult]
-  )
-
-  const handleDismissAutosave = useCallback(async () => {
-    await window.noircut?.dismissAutosave?.()
-    setAutosaveStatus((prev) => (prev ? { ...prev, hasUncleanExit: false } : prev))
-  }, [])
 
   const offlineMediaItems = useMemo(
     () => lib.items.filter((m) => Boolean(m.isOffline)),
@@ -2897,132 +1811,6 @@ export default function App() {
     },
     [history, lib, showToast]
   )
-
-  const handleLoadProject = useCallback(async () => {
-    if (!window.noircut?.loadProject) return
-    const res = await window.noircut.loadProject()
-    if (res.canceled) return
-    applyLoadedProjectResult(res)
-  }, [applyLoadedProjectResult])
-
-  const handleOpenRecentProject = useCallback(
-    async (filePath: string) => {
-      if (!window.noircut?.loadProjectByPath) return
-      const res = await window.noircut.loadProjectByPath(filePath)
-      applyLoadedProjectResult(res)
-    },
-    [applyLoadedProjectResult]
-  )
-
-  const handleStartFreshStudio = useCallback(() => {
-    const freshDoc = createDefaultProjectDocument()
-    history.resetDocument(freshDoc, true)
-    setActiveMarkerId(null)
-    setSelectedClipId(null)
-    projectPathRef.current = null
-    setProjectName('Adsız Proje')
-    recoverySessionReadyRef.current = false
-    patchesSinceSnapshotRef.current = 0
-    pendingJournalRef.current = []
-    lib.replaceAll([], null)
-    player.seek(0)
-    setShowLauncher(false)
-    showToast('Yeni stüdyo kurgusu başlatıldı')
-  }, [history, lib, player, setSelectedClipId, showToast])
-
-  const handleRecoverSession = useCallback(async () => {
-    if (!pendingRecovery || !window.noircut?.recoveryLoadRecovery || !window.noircut?.projectHydrateDocument) return
-    setRecoveryBusy(true)
-    try {
-      const rec = await window.noircut.recoveryLoadRecovery(pendingRecovery.projectId)
-      if (!rec.ok || !rec.document) {
-        showToast(rec.error || 'Kurtarma verisi okunamadı')
-        setPendingRecovery(null)
-        return
-      }
-      projectIdRef.current = pendingRecovery.projectId
-      const hydrated = await window.noircut.projectHydrateDocument(rec.document, rec.projectPath)
-      if (applyLoadedProjectResult(hydrated, { markDirty: true, overrideName: rec.projectName })) {
-        setPendingRecovery(null)
-        showToast(
-          `Oturum kurtarıldı (${rec.appliedJournalCount ?? 0} günlük işlemi uygulandı)`
-        )
-      }
-    } finally {
-      setRecoveryBusy(false)
-    }
-  }, [applyLoadedProjectResult, pendingRecovery, showToast])
-
-  const handleOpenOriginalFromRecovery = useCallback(async () => {
-    if (!pendingRecovery) return
-    setRecoveryBusy(true)
-    try {
-      const origPath = pendingRecovery.projectPath
-      await window.noircut?.recoveryClearSession?.(pendingRecovery.projectId)
-      setPendingRecovery(null)
-      if (origPath && window.noircut?.loadProjectByPath) {
-        const res = await window.noircut.loadProjectByPath(origPath)
-        applyLoadedProjectResult(res)
-      } else {
-        await handleLoadProject()
-      }
-    } finally {
-      setRecoveryBusy(false)
-    }
-  }, [applyLoadedProjectResult, handleLoadProject, pendingRecovery])
-
-  const handleSaveAsFromRecovery = useCallback(async () => {
-    if (
-      !pendingRecovery ||
-      !window.noircut?.recoveryLoadRecovery ||
-      !window.noircut?.saveProject ||
-      !window.noircut?.projectHydrateDocument
-    ) {
-      return
-    }
-    setRecoveryBusy(true)
-    try {
-      const rec = await window.noircut.recoveryLoadRecovery(pendingRecovery.projectId)
-      if (!rec.ok || !rec.document) {
-        showToast(rec.error || 'Kurtarma verisi okunamadı')
-        return
-      }
-      const d = rec.document
-      const projToSave: NoirCutProject = {
-        version: 1,
-        schemaVersion: d.schemaVersion ?? CURRENT_PROJECT_SCHEMA_VERSION,
-        savedAt: new Date().toISOString(),
-        activeMediaId: d.activeMediaId,
-        mediaRefs: d.mediaRefs,
-        clips: d.clips,
-        effectClips: d.effectClips,
-        lanes: d.lanes,
-        customLuts: d.customLuts,
-        draftCredit: d.draftCredit,
-        fallbackGrade: d.fallbackGrade,
-        exportSettings: d.exportSettings,
-        markers: d.markers,
-        stills: d.stills,
-        autoDucking: d.autoDucking,
-        subtitles: d.subtitles,
-        subtitleStyle: d.subtitleStyle,
-        masterGainDb: d.masterGainDb
-      }
-      const saveRes = await window.noircut.saveProject(projToSave)
-      if (saveRes.canceled) return
-      if (!saveRes.ok) {
-        alert(`Proje kaydedilemedi:\n${saveRes.error ?? 'Bilinmeyen hata'}`)
-        return
-      }
-      await window.noircut?.recoveryClearSession?.(pendingRecovery.projectId)
-      const hydrated = await window.noircut.projectHydrateDocument(d, saveRes.path ?? null)
-      if (applyLoadedProjectResult(hydrated, { markDirty: false })) {
-        setPendingRecovery(null)
-      }
-    } finally {
-      setRecoveryBusy(false)
-    }
-  }, [applyLoadedProjectResult, pendingRecovery, showToast])
 
   const [trackingMask, setTrackingMask] = useState(false)
 
@@ -3077,438 +1865,79 @@ export default function App() {
     [handleStartFreshStudio, showToast]
   )
 
-  const buildCreditOverlays = useCallback(
-    async (resKey: ExportSettings['resolution']) => {
-      const creditList = clips
-        .filter((c) => isCreditClip(c) && c.credit)
-        .map((c) => c.credit!)
-      if (creditList.length > 0) {
-        await ensureCreditFontsReady(creditList)
-      }
-      const { width, height } = EXPORT_RESOLUTION_DIM[resKey]
-      const creditOverlays: Record<string, CreditExportOverlay> = {}
-      for (const c of clips) {
-        if (isCreditClip(c) && c.credit) {
-          creditOverlays[c.id] = renderCreditToPng(c.credit, width, height)
-        }
-      }
-      return creditOverlays
-    },
-    [clips]
-  )
-
-  const buildSubtitleOverlays = useCallback(
-    (settings: ExportSettings) => {
-      if (settings.burnInSubtitles === false || subtitles.length === 0) return []
-      const { width, height } = EXPORT_RESOLUTION_DIM[settings.resolution]
-      return renderSubtitlesToPngOverlays(subtitles, subtitleStyle, width, height)
-    },
-    [subtitleStyle, subtitles]
-  )
-
-  const handleStartExport = useCallback(async () => {
-    if (exporting || !window.noircut?.exportProject) return
-    if (hasOfflineTimelineClip) {
-      setExportOpen(false)
-      setRelinkOpen(true)
-      showToast('Kayıp medya dosyaları bağlanmadan dışa aktarma başlatılamaz')
-      return
-    }
-    setExporting(true)
-    setExportProgress(0)
-    setExportResultPath(null)
-    setExportError(null)
-    try {
-      const creditOverlays = await buildCreditOverlays(exportSettings.resolution)
-      const subtitleOverlays = buildSubtitleOverlays(exportSettings)
-      const useRange = Boolean(exportSettings.useInOutRange && (inPoint !== null || outPoint !== null))
-      const res = await window.noircut.exportProject({
-        clips,
-        effectClips,
-        lanes,
-        customLuts,
-        creditOverlays,
-        subtitleOverlays,
-        subtitles,
-        subtitleStyle,
-        masterGainDb,
-        settings: exportSettings,
-        autoDucking,
-        rangeStart: useRange ? (inPoint ?? 0) : null,
-        rangeEnd: useRange ? (outPoint ?? projectEnd(clips)) : null
-      })
-      if (res.canceled) return
-      if (res.ok && res.path) {
-        setExportResultPath(res.path)
-        setRenderLogs((prev) => [
-          ...prev,
-          `[${new Date().toLocaleTimeString()}] TAMAMLANDI: ${res.path}`
-        ])
-      } else {
-        setExportError(res.error ?? 'Bilinmeyen hata')
-        setRenderLogs((prev) => [
-          ...prev,
-          `[${new Date().toLocaleTimeString()}] HATA: ${res.error ?? 'Bilinmeyen hata'}`
-        ])
-      }
-    } finally {
-      setExporting(false)
-    }
-  }, [
-    autoDucking,
-    buildCreditOverlays,
-    buildSubtitleOverlays,
-    clips,
-    customLuts,
-    exportSettings,
+  const openRelinkModal = useCallback(() => setRelinkOpen(true), [])
+  const {
+    exportOpen,
+    setExportOpen,
     exporting,
-    inPoint,
-    lanes,
-    masterGainDb,
-    outPoint,
-    subtitleStyle,
-    subtitles
-  ])
-
-  const handleAddToQueue = useCallback(async () => {
-    if (!window.noircut?.selectExportPath) return
-    if (clips.length === 0) {
-      showToast('Kuyruğa eklenecek klip bulunmuyor')
-      return
-    }
-    const ext = exportSettings.format === 'mov' ? 'mov' : 'mp4'
-    const defaultName = `NoirCut-${exportSettings.resolution}-${exportSettings.fps}fps.${ext}`
-    const targetPath = await window.noircut.selectExportPath(exportSettings.format, defaultName)
-    if (!targetPath) return
-    const useRange = Boolean(exportSettings.useInOutRange && (inPoint !== null || outPoint !== null))
-    const job: ExportQueueJob = {
-      id: `qjob-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      label: `${EXPORT_RESOLUTION_DIM[exportSettings.resolution].label} · ${exportSettings.fps}fps · ${(exportSettings.codec ?? 'h264').toUpperCase()} · ${exportSettings.format.toUpperCase()}`,
-      outputPath: targetPath,
-      settings: { ...exportSettings },
-      rangeStart: useRange ? (inPoint ?? 0) : null,
-      rangeEnd: useRange ? (outPoint ?? projectEnd(clips)) : null,
-      status: 'pending',
-      progress: 0
-    }
-    setExportQueue((prev) => [...prev, job])
-    showToast('Render kuyruğuna eklendi')
-  }, [clips, exportSettings, inPoint, outPoint, showToast])
-
-  const handlePauseResumeQueue = useCallback(async () => {
-    if (!queueRunning) return
-    if (!queuePaused) {
-      await window.noircut?.pauseExport?.()
-      setQueuePaused(true)
-      const qid = activeQueueJobIdRef.current
-      if (qid) {
-        setExportQueue((prev) =>
-          prev.map((j) => (j.id === qid ? { ...j, status: 'paused' } : j))
-        )
-      }
-      showToast('Render duraklatıldı')
-    } else {
-      await window.noircut?.resumeExport?.()
-      setQueuePaused(false)
-      const qid = activeQueueJobIdRef.current
-      if (qid) {
-        setExportQueue((prev) =>
-          prev.map((j) => (j.id === qid ? { ...j, status: 'running' } : j))
-        )
-      }
-      showToast('Render devam ediyor')
-    }
-  }, [queuePaused, queueRunning, showToast])
-
-  const handleRetryQueueJob = useCallback((jobId: string) => {
-    setExportQueue((prev) =>
-      prev.map((j) =>
-        j.id === jobId ? { ...j, status: 'pending', progress: 0, error: undefined, etaSec: null } : j
-      )
-    )
-  }, [])
-
-  const handleCancelQueueJob = useCallback(async (jobId: string) => {
-    if (activeQueueJobIdRef.current === jobId) {
-      await window.noircut?.cancelExport?.()
-    } else {
-      setExportQueue((prev) =>
-        prev.map((j) => (j.id === jobId ? { ...j, status: 'canceled' } : j))
-      )
-    }
-  }, [])
-
-  const handleStartQueue = useCallback(async () => {
-    if (queueRunning || exporting || !window.noircut?.exportProject) return
-    const pendingJobs = exportQueue.filter((j) => j.status === 'pending')
-    if (pendingJobs.length === 0) return
-    setQueueRunning(true)
-    setQueuePaused(false)
-    setExporting(true)
-    try {
-      for (const job of pendingJobs) {
-        activeQueueJobIdRef.current = job.id
-        activeJobStartWallRef.current = performance.now()
-        setExportProgress(0)
-        setRenderLogs((prev) => [
-          ...prev,
-          `[${new Date().toLocaleTimeString()}] BAŞLATILDI: ${job.label} → ${job.outputPath}`
-        ])
-        setExportQueue((prev) =>
-          prev.map((j) =>
-            j.id === job.id
-              ? { ...j, status: 'running', progress: 0, startedAt: Date.now(), etaSec: null }
-              : j
-          )
-        )
-        const creditOverlays = await buildCreditOverlays(job.settings.resolution)
-        const subtitleOverlays = buildSubtitleOverlays(job.settings)
-        const res = await window.noircut.exportProject({
-          clips,
-          effectClips,
-          lanes,
-          customLuts,
-          creditOverlays,
-          subtitleOverlays,
-          subtitles,
-          subtitleStyle,
-          masterGainDb,
-          settings: job.settings,
-          autoDucking,
-          outputPath: job.outputPath,
-          rangeStart: job.rangeStart,
-          rangeEnd: job.rangeEnd
-        })
-        setRenderLogs((prev) => [
-          ...prev,
-          res.ok
-            ? `[${new Date().toLocaleTimeString()}] TAMAMLANDI: ${job.outputPath}`
-            : `[${new Date().toLocaleTimeString()}] ${res.canceled ? 'İPTAL' : 'HATA'}: ${res.error ?? job.outputPath}`
-        ])
-        setExportQueue((prev) =>
-          prev.map((j) =>
-            j.id === job.id
-              ? {
-                  ...j,
-                  status: res.canceled ? 'canceled' : res.ok ? 'done' : 'error',
-                  progress: res.ok ? 100 : j.progress,
-                  etaSec: null,
-                  error: res.error
-                }
-              : j
-          )
-        )
-        if (res.canceled) break
-      }
-    } finally {
-      activeQueueJobIdRef.current = null
-      setExporting(false)
-      setQueueRunning(false)
-      setQueuePaused(false)
-    }
-  }, [
-    autoDucking,
-    buildCreditOverlays,
-    buildSubtitleOverlays,
-    clips,
-    customLuts,
+    exportProgress,
+    exportResultPath,
+    setExportResultPath,
+    exportError,
+    setExportError,
     exportQueue,
-    exporting,
-    lanes,
-    masterGainDb,
+    setExportQueue,
     queueRunning,
+    queuePaused,
+    renderLogs,
+    clearRenderLogs,
+    handleStartExport,
+    handleAddToQueue,
+    handlePauseResumeQueue,
+    handleRetryQueueJob,
+    handleCancelQueueJob,
+    handleStartQueue
+  } = useExportFlow({
+    clips,
+    effectClips,
+    lanes,
+    customLuts,
+    subtitles,
     subtitleStyle,
-    subtitles
-  ])
+    masterGainDb,
+    exportSettings,
+    autoDucking,
+    inPoint,
+    outPoint,
+    hasOfflineTimelineClip,
+    onOpenRelink: openRelinkModal,
+    showToast
+  })
 
-  // Profesyonel NLE Klavye Kısayolları:
-  // Space = oynat/durdur, J = geri sar (1x/2x), K = durdur, L = ileri oynat (1x/2x/4x),
-  // I / O = Giriş/Çıkış işaretle, M = Sahne İşaretçisi (Case Marker), C = kes, Delete/Backspace = sil, Ctrl+Z / Ctrl+Shift+Z = Geri Al / Yinele
-  useEffect(() => {
-    const isTyping = (t: EventTarget | null) => {
-      const el = (t as HTMLElement | null) ?? (document.activeElement as HTMLElement | null)
-      if (!el) return false
-      if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable) return true
-      if (el.tagName === 'INPUT') {
-        const type = (el as HTMLInputElement).type
-        return type !== 'range' && type !== 'checkbox' && type !== 'radio' && type !== 'button'
-      }
-      return false
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      const keyLower = e.key.toLowerCase()
-      if ((e.ctrlKey || e.metaKey) && keyLower === 's') {
-        e.preventDefault()
-        handleSaveProject()
-        return
-      }
-      if ((e.ctrlKey || e.metaKey) && keyLower === 'o') {
-        e.preventDefault()
-        handleLoadProject()
-        return
-      }
-      if (isTyping(e.target) || e.repeat) return
-      if ((e.ctrlKey || e.metaKey) && keyLower === 'z') {
-        e.preventDefault()
-        if (e.shiftKey) {
-          handleRedo()
-        } else {
-          handleUndo()
-        }
-        return
-      }
-      if ((e.ctrlKey || e.metaKey) && keyLower === 'y') {
-        e.preventDefault()
-        handleRedo()
-        return
-      }
-      if ((e.ctrlKey || e.metaKey) && keyLower === 'c' && !e.shiftKey && !e.altKey) {
-        const selText = window.getSelection?.()?.toString() ?? ''
-        if (selText.length > 0 || showLauncher || exportOpen || aboutOpen || pendingRecovery) return
-        e.preventDefault()
-        copySelectedClips()
-        return
-      }
-      if ((e.ctrlKey || e.metaKey) && keyLower === 'v' && !e.shiftKey && !e.altKey) {
-        const selText = window.getSelection?.()?.toString() ?? ''
-        if (selText.length > 0 || showLauncher || exportOpen || aboutOpen || pendingRecovery) return
-        e.preventDefault()
-        pasteClipsAction()
-        return
-      }
-      if ((e.ctrlKey || e.metaKey) && keyLower === 'a') {
-        e.preventDefault()
-        handleSelectAllClips()
-        return
-      }
-      if ((e.ctrlKey || e.metaKey) && keyLower === 'g') {
-        e.preventDefault()
-        handleGroupSelected()
-        return
-      }
-      if ((e.ctrlKey || e.metaKey) && keyLower === 'l') {
-        e.preventDefault()
-        handleLinkSelected()
-        return
-      }
-      if (e.key === 'Escape') {
-        if (stateSnapshotRef.current.selectedClipIds.length > 0) {
-          e.preventDefault()
-          handleClearSelection()
-          return
-        }
-      }
-      if (e.shiftKey && keyLower === 'j' && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault()
-        handleApplyJLCutMacro('j', 12)
-        return
-      }
-      if (e.shiftKey && keyLower === 'l' && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault()
-        handleApplyJLCutMacro('l', 12)
-        return
-      }
-      if (keyLower === 'v' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-        setEditTool('select')
-        return
-      }
-      if (keyLower === 'y' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-        setEditTool('slip')
-        return
-      }
-      if (keyLower === 'u' && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-        setEditTool('slide')
-        return
-      }
-      if (e.code === 'Space') {
-        e.preventDefault()
-        player.toggle()
-      } else if (keyLower === 'j' && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault()
-        const rate = player.shuttleReverse()
-        if (rate < 0) showToast(`◀◀ Geri Sarma ${Math.abs(rate)}x (J)`)
-      } else if (keyLower === 'k' && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault()
-        player.shuttlePause()
-        showToast('❚❚ Durduruldu (K)')
-      } else if (keyLower === 'l' && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault()
-        const rate = player.shuttleForward()
-        if (rate > 0) showToast(`▶▶ İleri Oynatma ${rate}x (L)`)
-      } else if (keyLower === 'i' && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault()
-        handleMarkIn()
-      } else if (keyLower === 'o' && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault()
-        handleMarkOut()
-      } else if (keyLower === 'm' && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault()
-        handleAddMarkerAtPlayhead()
-      } else if (keyLower === 'c' && !e.ctrlKey && !e.metaKey) {
-        cut()
-      } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        e.preventDefault()
-        if (selectedEffectClipId) {
-          removeEffectClip(selectedEffectClipId)
-        } else if (e.shiftKey || rippleMode) {
-          handleAtomicRippleDelete()
-        } else {
-          deleteSelected()
-        }
-      }
-    }
-    const isTextEditingTarget = (t: EventTarget | null) => {
-      const el = t as HTMLElement | null
-      if (!el) return false
-      return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
-    }
-    const onTabSwitchKeyDown = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.altKey || e.shiftKey) return
-      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
-      if (isTextEditingTarget(e.target) || e.repeat) return
-      e.preventDefault()
-      e.stopPropagation()
-      const delta = e.key === 'ArrowRight' ? 1 : -1
-      setTab((cur) => {
-        const idx = MAIN_TABS.findIndex((t) => t.id === cur)
-        if (idx === -1) {
-          return delta > 0 ? MAIN_TABS[0].id : MAIN_TABS[MAIN_TABS.length - 1].id
-        }
-        return MAIN_TABS[(idx + delta + MAIN_TABS.length) % MAIN_TABS.length].id
-      })
-    }
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !isTyping(e.target)) e.preventDefault()
-    }
-    window.addEventListener('keydown', onTabSwitchKeyDown, { capture: true })
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('keyup', onKeyUp)
-    return () => {
-      window.removeEventListener('keydown', onTabSwitchKeyDown, { capture: true })
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('keyup', onKeyUp)
-    }
-  }, [
-    cut,
-    deleteSelected,
-    handleAddMarkerAtPlayhead,
-    handleLoadProject,
-    handleMarkIn,
-    handleMarkOut,
-    handleRedo,
+  useKeyboardShortcuts({
+    showLauncher,
+    exportOpen,
+    aboutOpen,
+    hasPendingRecovery: Boolean(pendingRecovery),
+    rippleMode,
+    selectedEffectClipId,
+    getSelectedClipCount: () => stateSnapshotRef.current.selectedClipIds.length,
+    setTab,
+    setEditTool,
     handleSaveProject,
+    handleLoadProject,
+    handleUndo,
+    handleRedo,
+    copySelectedClips,
+    pasteClipsAction,
     handleSelectAllClips,
     handleGroupSelected,
+    handleLinkSelected,
     handleClearSelection,
-    handleUndo,
-    player.shuttleForward,
-    player.shuttlePause,
-    player.shuttleReverse,
-    player.toggle,
-    rippleDeleteSelected,
-    rippleMode,
+    handleApplyJLCutMacro,
+    togglePlay: player.toggle,
+    shuttleReverse: player.shuttleReverse,
+    shuttlePause: player.shuttlePause,
+    shuttleForward: player.shuttleForward,
+    handleMarkIn,
+    handleMarkOut,
+    handleAddMarkerAtPlayhead,
+    cut,
+    removeEffectClip,
+    handleAtomicRippleDelete,
+    deleteSelected,
     showToast
-  ])
+  })
 
   const engineLabel = !engine
     ? 'Motor kontrol ediliyor…'

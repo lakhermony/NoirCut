@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   CASE_MARKER_COLOR_META,
   SNAP_THRESHOLD_PX,
@@ -49,7 +49,7 @@ import {
   type SolverPreviewFrames
 } from '../../../shared/timelineEditSolver'
 
-export default function Timeline({
+function Timeline({
   clips,
   mediaMap,
   peaksMap,
@@ -2805,3 +2805,5 @@ export default function Timeline({
     </footer>
   )
 }
+
+export default memo(Timeline)

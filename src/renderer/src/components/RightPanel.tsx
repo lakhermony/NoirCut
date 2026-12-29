@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { type ColorGrade } from '../../../shared/color'
 import type { CreditConfig } from '../../../shared/credits'
 import type { Lut3D } from '../../../shared/lut'
@@ -28,7 +29,7 @@ import { Accordion, fmtDb, Slider, SoftToggle } from './right-panel/RightPanelCo
 import { RightPanelCreditsTab } from './right-panel/RightPanelCreditsTab'
 import { RightPanelGradeTab } from './right-panel/RightPanelGradeTab'
 
-export default function RightPanel({
+function RightPanel({
   tab,
   width = 316,
   activeClip,
@@ -1065,3 +1066,5 @@ export default function RightPanel({
     </aside>
   )
 }
+
+export default memo(RightPanel)

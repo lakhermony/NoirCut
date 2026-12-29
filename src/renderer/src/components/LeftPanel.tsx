@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { CREDIT_TEMPLATES, type CreditTemplateId } from '../../../shared/credits'
 import type { MediaItem } from '../../../shared/types'
 import { fmtDuration } from '../lib/format'
@@ -6,7 +6,7 @@ import type { Tab } from '../types'
 
 export const MEDIA_DRAG_TYPE = 'application/x-noircut-media'
 
-export default function LeftPanel({
+function LeftPanel({
   tab,
   width = 276,
   media,
@@ -350,3 +350,5 @@ export default function LeftPanel({
     </aside>
   )
 }
+
+export default memo(LeftPanel)
