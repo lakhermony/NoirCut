@@ -135,7 +135,18 @@ jobs:
           npm run licenses:generate
 
       - name: Package Windows Portable & NSIS
-        run: npx electron-builder --win portable nsis --x64 --publish never
+        shell: pwsh
+        env:
+          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          if ($env:CSC_LINK) {
+            Write-Host "Windows Authenticode certificate detected; signing executables."
+            npx electron-builder --win portable nsis --x64 --publish never -c.win.signExecutable=true
+          } else {
+            Write-Host "No WIN_CSC_LINK secret configured; building unsigned OSS executables (verified via SHA256SUMS.txt & Build Provenance)."
+            npx electron-builder --win portable nsis --x64 --publish never
+          }
 
       - name: Verify Windows binaries & installers
         shell: pwsh

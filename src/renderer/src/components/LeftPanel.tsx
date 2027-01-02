@@ -265,6 +265,7 @@ function LeftPanel({
                 <div
                   key={m.id}
                   data-testid="media-card"
+                  data-media-id={m.id}
                   draggable
                   onDragStart={(e) => {
                     e.dataTransfer.setData(MEDIA_DRAG_TYPE, m.id)

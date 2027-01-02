@@ -92,8 +92,8 @@ export default function NoirLauncher({
   const gpu = useMemo(() => detectWebGL2(), [])
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({
     state: 'idle',
-    currentVersion: appVersion || '1.0.26',
-    message: `NoirCut v${appVersion || '1.0.26'} — Güncellemeleri denetlemek için aşağıdaki butona tıklayın`
+    currentVersion: appVersion || '1.0.27',
+    message: `NoirCut v${appVersion || '1.0.27'} — Güncellemeleri denetlemek için aşağıdaki butona tıklayın`
   })
 
   useEffect(() => {
@@ -109,11 +109,6 @@ export default function NoirLauncher({
       setUpdateStatus(status)
     })
   }, [])
-
-  if (!open) return null
-
-  const versionLabel = `v${updateStatus.currentVersion || appVersion || '1.0.26'} Studio`
-  const ffmpegReady = engine && engine.source !== 'missing'
 
   const [cacheReport, setCacheReport] = useState<CacheUsageReport | null>(null)
   const [cacheBusy, setCacheBusy] = useState(false)
@@ -133,8 +128,14 @@ export default function NoirLauncher({
   }
 
   useEffect(() => {
+    if (!open) return
     void refreshCacheUsage()
-  }, [])
+  }, [open])
+
+  if (!open) return null
+
+  const versionLabel = `v${updateStatus.currentVersion || appVersion || '1.0.27'} Studio`
+  const ffmpegReady = engine && engine.source !== 'missing'
 
   const handleClearCache = async (cats: CacheCategoryId[]) => {
     if (!window.noircut?.clearCacheCategories || cacheBusy) return
